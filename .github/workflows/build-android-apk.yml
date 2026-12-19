@@ -23,20 +23,26 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install dependencies & build web app
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies (resolve esbuild peer conflict) & build web app
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
-      - name: Add Capacitor Android project & compile debug APK
+      - name: Create Capacitor 7 Android project & build debug APK
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          rm -rf android
           npx cap add android
           npx cap sync android
-          cd android && ./gradlew assembleDebug
+          chmod +x android/gradlew
+          cd android && ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: scooterlab-x-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
