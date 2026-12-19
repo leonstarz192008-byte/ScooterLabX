@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { Users, Volume2, VolumeX } from 'lucide-react';
 import { engineSound } from './audio/engineSound';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SoundPopover } from './components/SoundPopover';
+import { usePlayerCount } from './hooks/usePlayerCount';
 import {
   createDefaultSetup,
   SETUP_PRESETS,
@@ -54,6 +55,7 @@ export default function App() {
   const [autoShift, setAutoShift] = useState(true);
   const [gasLocked, setGasLocked] = useState(false);
   const [savedBuilds, setSavedBuilds] = useState<SavedBuild[]>(() => loadSavedBuilds());
+  const playerCount = usePlayerCount();
 
   // Initialize with Yamaha Aerox R 50 in stock configuration (user can switch to any of 20 models!)
   const [setup, setSetup] = useState<TuningSetup>(() => createDefaultSetup(VEHICLES[0]));
@@ -66,8 +68,8 @@ export default function App() {
   const [audioStatus, setAudioStatus] = useState<AudioStatusInfo>(() => engineSound.getStatusInfo());
   useEffect(() => engineSound.subscribe(setAudioStatus), []);
   useEffect(() => {
-    engineSound.setProfileFromSetup(params);
-  }, [params]);
+    engineSound.setProfileFromSetup(params, setup.parts.exhaust);
+  }, [params, setup.parts.exhaust]);
 
   // Refs for high-frequency 60Hz physics & rendering without React re-render overhead
   const paramsRef = useRef(params);
@@ -435,11 +437,23 @@ export default function App() {
       />
 
       {/* Top 3-zone header bar (clean, single-line, zero subtitle clutter) */}
-      <header className="fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 py-1.5 sm:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
-        {/* Zone 1: Brand wordmark */}
-        <span className="font-display font-bold text-base sm:text-lg tracking-wide text-white whitespace-nowrap shrink-0">
-          SCOOTERLAB X
-        </span>
+      <header className="safe-header fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 pb-1.5 sm:pb-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
+        {/* Zone 1: Brand wordmark + compact live player count */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <span className="font-display font-bold text-base sm:text-lg tracking-wide text-white whitespace-nowrap shrink-0">
+            SCOOTERLAB X
+          </span>
+          {playerCount !== null && (
+            <span
+              title={`${playerCount.toLocaleString('de-DE')} Nutzer insgesamt`}
+              aria-label={`${playerCount.toLocaleString('de-DE')} Nutzer insgesamt`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-[11px] font-mono-num text-slate-200 whitespace-nowrap shrink-0"
+            >
+              <Users className="w-3 h-3 text-orange-400 shrink-0" />
+              {playerCount.toLocaleString('de-DE')}
+            </span>
+          )}
+        </div>
 
         {/* Zone 2: Concise single-line navigation tabs (second full-width row on mobile portrait) */}
         <nav aria-label="Hauptnavigation" className="order-3 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-center gap-1 sm:gap-5 border-t border-white/[0.06] sm:border-t-0 pt-1 sm:pt-0">
@@ -514,7 +528,7 @@ export default function App() {
 
       {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
       {viewMode !== 'drive' && (
-        <div className="fixed top-[86px] sm:top-16 left-4 sm:left-6 z-10 pointer-events-none max-w-[360px]">
+        <div className="safe-top-overlay fixed left-4 sm:left-6 z-10 pointer-events-none max-w-[360px]">
           <h1 className="font-display font-bold text-lg sm:text-xl text-white leading-tight">
             {vehicle.brand} {vehicle.model}
           </h1>

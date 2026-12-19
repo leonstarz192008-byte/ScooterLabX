@@ -125,7 +125,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   if (viewMode === 'drive') return null;
 
   return (
-    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(920px,calc(100vw-16px))] pointer-events-none">
+    <div className="safe-bottom-bar fixed left-1/2 -translate-x-1/2 z-20 w-[min(920px,calc(100vw-16px))] pointer-events-none">
       {/* Single unified clean frame (no double stacked floating pills) */}
       <div className="pointer-events-auto w-full bg-[#10131a]/92 border border-white/[0.09] rounded-2xl shadow-2xl overflow-hidden">
         {/* Minimal integrated top bar */}

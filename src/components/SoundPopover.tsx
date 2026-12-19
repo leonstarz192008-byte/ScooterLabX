@@ -36,7 +36,7 @@ export const SoundPopover: React.FC<SoundPopoverProps> = ({
     <div
       role="dialog"
       aria-label="Audio-Engine Steuerung"
-      className="fixed top-[84px] sm:top-14 right-3 sm:right-5 z-40 w-[min(320px,calc(100vw-24px))] bg-[#141820] border border-white/12 rounded-xl p-4 shadow-2xl"
+      className="safe-top-popover fixed right-3 sm:right-5 z-40 w-[min(320px,calc(100vw-24px))] bg-[#141820] border border-white/12 rounded-xl p-4 shadow-2xl"
     >
       <div className="flex items-center justify-between mb-3">
         <div>

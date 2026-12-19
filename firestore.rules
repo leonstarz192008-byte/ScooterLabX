@@ -1,0 +1,100 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDeviceId(id) {
+      return id is string &&
+        id.size() >= 8 &&
+        id.size() <= 64 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidGlobalStats(data) {
+      return data.keys().hasAll(['totalUsers', 'lastDeviceId', 'updatedAt']) &&
+        data.keys().hasOnly(['totalUsers', 'lastDeviceId', 'updatedAt']) &&
+        data.totalUsers is int &&
+        data.totalUsers >= 1 &&
+        data.totalUsers <= 100000000 &&
+        isValidDeviceId(data.lastDeviceId) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidDevice(data, deviceId) {
+      return data.keys().hasAll(['id', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'createdAt']) &&
+        isValidDeviceId(data.id) &&
+        data.id == deviceId &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function statsPath() {
+      return /databases/$(database)/documents/stats/global;
+    }
+
+    function devicePath(deviceId) {
+      return /databases/$(database)/documents/devices/$(deviceId);
+    }
+
+    match /stats/{statId} {
+      allow get: if isValidId(statId) && statId == 'global';
+      allow list: if false;
+
+      allow create: if isValidId(statId) &&
+        statId == 'global' &&
+        isValidGlobalStats(incoming()) &&
+        incoming().totalUsers == 1 &&
+        !exists(devicePath(incoming().lastDeviceId)) &&
+        existsAfter(devicePath(incoming().lastDeviceId));
+
+      allow update: if isValidId(statId) &&
+        statId == 'global' &&
+        isValidGlobalStats(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['totalUsers', 'lastDeviceId', 'updatedAt']) &&
+        incoming().totalUsers == existing().totalUsers + 1 &&
+        !exists(devicePath(incoming().lastDeviceId)) &&
+        existsAfter(devicePath(incoming().lastDeviceId));
+
+      allow delete: if false;
+    }
+
+    match /devices/{deviceId} {
+      allow get: if false;
+      allow list: if false;
+
+      allow create: if isValidDeviceId(deviceId) &&
+        isValidDevice(incoming(), deviceId) &&
+        !exists(devicePath(deviceId)) &&
+        existsAfter(statsPath()) &&
+        getAfter(statsPath()).data.lastDeviceId == deviceId &&
+        (
+          (!exists(statsPath()) && getAfter(statsPath()).data.totalUsers == 1) ||
+          (exists(statsPath()) && getAfter(statsPath()).data.totalUsers == get(statsPath()).data.totalUsers + 1)
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

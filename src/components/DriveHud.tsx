@@ -126,7 +126,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
   return (
     <>
       {/* Open-road minimal corner readout — NO box blocking the road or sky */}
-      <div className="fixed top-[84px] sm:top-15 left-3.5 sm:left-6 z-20 pointer-events-none select-none">
+      <div className="safe-top-overlay fixed left-3.5 sm:left-6 z-20 pointer-events-none select-none">
         <div className="flex items-baseline gap-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
           <span className="font-display font-bold text-4xl sm:text-5xl leading-none text-white tabular-nums">
             {speedKmh.toFixed(0)}
@@ -150,7 +150,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
       </div>
 
       {/* Bottom minimalist touch & keyboard pedals */}
-      <div className="fixed bottom-4 left-0 right-0 z-20 px-3 sm:px-6 flex items-end justify-between gap-2 pointer-events-none">
+      <div className="safe-bottom-bar fixed left-0 right-0 z-20 px-3 sm:px-6 flex items-end justify-between gap-2 pointer-events-none">
         {/* Left: Brake / Wheelie / Reset */}
         <div className="flex items-end gap-2 pointer-events-auto">
           <button

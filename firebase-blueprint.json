@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "GlobalStats": {
+      "title": "GlobalStats",
+      "description": "Aggregate global player counter shared across web, PWA, and Android APK clients.",
+      "type": "object",
+      "properties": {
+        "totalUsers": {
+          "type": "integer",
+          "description": "Total number of unique devices that have opened SCOOTERLAB X."
+        },
+        "lastDeviceId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Opaque random device registration token committed atomically with the increment."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest unique device registration."
+        }
+      },
+      "required": ["totalUsers", "lastDeviceId", "updatedAt"]
+    },
+    "DeviceRegistration": {
+      "title": "DeviceRegistration",
+      "description": "Write-once opaque sentinel document preventing duplicate counts from the same device ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Opaque random UUID matching the document path ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the device first registered."
+        }
+      },
+      "required": ["id", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/GlobalStats" },
+      "description": "Singleton public stats document at /stats/global storing the total unique player count."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRegistration" },
+      "description": "Private write-once sentinel docs guaranteeing each deviceId increments /stats/global at most once."
+    }
+  }
+}
