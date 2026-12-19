@@ -1,0 +1,6 @@
+{
+  "name": "SCOOTERLAB X",
+  "description": "Virtuelle Zweitakt-Tuning-Werkstatt mit realistischer Motorphysik, Live-Prüfstand, prozeduralem Motorensound und interaktiver 3D-Garage für Roller und Schaltmopeds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

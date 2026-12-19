@@ -1,0 +1,582 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
+import { engineSound } from './audio/engineSound';
+import { ControlDock } from './components/ControlDock';
+import { DriveHud } from './components/DriveHud';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { SoundPopover } from './components/SoundPopover';
+import {
+  createDefaultSetup,
+  SETUP_PRESETS,
+} from './data/parts';
+import { getVehicleById, VEHICLES } from './data/vehicles';
+import {
+  computeSetupMetrics,
+  createInitialSimState,
+  evaluateEngineAtRpm,
+  msToKmh,
+  requestManualShift,
+  resolveSetupParams,
+  stepSimulation,
+} from './physics/engine';
+import {
+  deleteSavedBuild,
+  loadSavedBuilds,
+  saveBuildToStorage,
+} from './storage/savedBuilds';
+import { ScooterViewport } from './three/ScooterViewport';
+import {
+  AudioStatusInfo,
+  CameraPreset,
+  DynoRunState,
+  PartCategory,
+  SavedBuild,
+  SimInputs,
+  SimState,
+  TuningSetup,
+  ViewMode,
+  XrayMode,
+} from './types/scooter';
+
+const NAV_TABS: Array<{ id: ViewMode; label: string }> = [
+  { id: 'garage', label: 'Garage' },
+  { id: 'tuning', label: 'Tuning' },
+  { id: 'dyno', label: 'Prüfstand' },
+  { id: 'drive', label: 'Testfahrt' },
+];
+
+export default function App() {
+  const [viewMode, setViewMode] = useState<ViewMode>('garage');
+  const [xrayMode, setXrayMode] = useState<XrayMode>('solid');
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('hero');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [soundOpen, setSoundOpen] = useState(false);
+  const [autoShift, setAutoShift] = useState(true);
+  const [gasLocked, setGasLocked] = useState(false);
+  const [savedBuilds, setSavedBuilds] = useState<SavedBuild[]>(() => loadSavedBuilds());
+
+  // Initialize with Yamaha Aerox R 50 in stock configuration (user can switch to any of 20 models!)
+  const [setup, setSetup] = useState<TuningSetup>(() => createDefaultSetup(VEHICLES[0]));
+
+  const vehicle = useMemo(() => getVehicleById(setup.vehicleId), [setup.vehicleId]);
+  const params = useMemo(() => resolveSetupParams(setup), [setup]);
+  const metrics = useMemo(() => computeSetupMetrics(setup), [setup]);
+
+  // Audio state synced truthfully with AudioContext
+  const [audioStatus, setAudioStatus] = useState<AudioStatusInfo>(() => engineSound.getStatusInfo());
+  useEffect(() => engineSound.subscribe(setAudioStatus), []);
+  useEffect(() => {
+    engineSound.setProfileFromSetup(params);
+  }, [params]);
+
+  // Refs for high-frequency 60Hz physics & rendering without React re-render overhead
+  const paramsRef = useRef(params);
+  const metricsRef = useRef(metrics);
+  const viewModeRef = useRef(viewMode);
+  const autoShiftRef = useRef(autoShift);
+  const gasLockedRef = useRef(gasLocked);
+  paramsRef.current = params;
+  metricsRef.current = metrics;
+  viewModeRef.current = viewMode;
+  autoShiftRef.current = autoShift;
+  gasLockedRef.current = gasLocked;
+
+  const inputsRef = useRef<SimInputs>({
+    throttle: 0,
+    brake: 0,
+    rearBrake: 0,
+    clutch: 0,
+    leanBack: false,
+    steer: 0,
+  });
+
+  const simStateRef = useRef<SimState>(createInitialSimState(params));
+  const [hudSim, setHudSim] = useState<SimState>(() => createInitialSimState(params));
+
+  // Dyno sweep state
+  const dynoActiveRef = useRef(false);
+  const dynoRpmRef = useRef(params.idleRpm);
+  const dynoSpeedMsRef = useRef(0);
+  const dynoProgressRef = useRef(0);
+  const [dynoState, setDynoState] = useState<DynoRunState>(() => ({
+    active: false,
+    finished: false,
+    progress: 0,
+    currentRpm: params.idleRpm,
+    currentKmh: 0,
+    currentPs: 0,
+    currentKw: 0,
+    currentNm: 0,
+    peakPs: 0,
+    peakNm: 0,
+    samples: [],
+  }));
+
+  // Reset simulation cleanly when switching vehicles or setup changes while parked
+  const resetDriveState = useCallback(() => {
+    setGasLocked(false);
+    gasLockedRef.current = false;
+    inputsRef.current = {
+      throttle: 0,
+      brake: 0,
+      rearBrake: 0,
+      clutch: 0,
+      leanBack: false,
+      steer: 0,
+    };
+    const fresh = createInitialSimState(paramsRef.current);
+    simStateRef.current = fresh;
+    setHudSim(fresh);
+  }, []);
+
+  // Re-initialize dyno curve preview whenever setup changes
+  useEffect(() => {
+    dynoActiveRef.current = false;
+    dynoProgressRef.current = 0;
+    dynoRpmRef.current = params.idleRpm;
+    dynoSpeedMsRef.current = 0;
+    setDynoState({
+      active: false,
+      finished: false,
+      progress: 0,
+      currentRpm: params.idleRpm,
+      currentKmh: 0,
+      currentPs: 0,
+      currentKw: 0,
+      currentNm: 0,
+      peakPs: 0,
+      peakNm: 0,
+      samples: [],
+    });
+    if (viewModeRef.current !== 'drive') {
+      resetDriveState();
+    }
+  }, [params, resetDriveState]);
+
+  // Unified physics + audio loop (runs smoothly in Testfahrt and Dyno, idles gently in Garage/Tuning)
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastHudPush = 0;
+    let lastGear = 1;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      const mode = viewModeRef.current;
+      const p = paramsRef.current;
+      const m = metricsRef.current;
+
+      if (mode === 'drive') {
+        const rawInputs = inputsRef.current;
+        const effectiveInputs: SimInputs =
+          gasLockedRef.current && rawInputs.brake < 0.1
+            ? { ...rawInputs, throttle: 1 }
+            : rawInputs;
+        const next = stepSimulation(
+          simStateRef.current,
+          p,
+          effectiveInputs,
+          dt,
+          autoShiftRef.current
+        );
+        if (next.gear !== lastGear && next.gear > lastGear && p.vehicle.drivetrain === 'manual') {
+          engineSound.playShiftCut();
+        }
+        lastGear = next.gear;
+        simStateRef.current = next;
+
+        engineSound.update({
+          rpm: next.rpm,
+          idleRpm: p.idleRpm,
+          revLimitRpm: p.revLimitRpm,
+          throttle: next.throttleSmooth,
+          load: next.load,
+          displacementCc: p.displacementCc,
+          exhaustResonance: p.exhaustResonance,
+          soundTimbre: p.soundTimbre,
+        });
+
+        if (now - lastHudPush >= 75) {
+          lastHudPush = now;
+          setHudSim(next);
+        }
+      } else if (mode === 'dyno' && dynoActiveRef.current) {
+        dynoProgressRef.current = Math.min(1, dynoProgressRef.current + dt / 5.2);
+        const prog = dynoProgressRef.current;
+        const startRpm = Math.max(2500, Math.round((p.idleRpm * 1.4) / 100) * 100);
+        const rpm = startRpm + (p.revLimitRpm - startRpm) * prog;
+        const out = evaluateEngineAtRpm(p, rpm);
+        const speedKmh = m.theoreticalTopSpeedKmh * (0.28 + 0.72 * prog);
+        const speedMs = speedKmh / 3.6;
+        dynoRpmRef.current = rpm;
+        dynoSpeedMsRef.current = speedMs;
+
+        engineSound.update({
+          rpm,
+          idleRpm: p.idleRpm,
+          revLimitRpm: p.revLimitRpm,
+          throttle: prog < 0.98 ? 1.0 : 0.0,
+          load: 0.95,
+          displacementCc: p.displacementCc,
+          exhaustResonance: p.exhaustResonance,
+          soundTimbre: p.soundTimbre,
+        });
+
+        if (now - lastHudPush >= 65 || prog >= 1) {
+          lastHudPush = now;
+          const upTo = m.curve.filter((pt) => pt.rpm <= rpm);
+          let pkPs = 0;
+          let pkNm = 0;
+          for (const pt of upTo) {
+            if (pt.ps > pkPs) pkPs = pt.ps;
+            if (pt.nm > pkNm) pkNm = pt.nm;
+          }
+          const done = prog >= 1;
+          if (done) {
+            dynoActiveRef.current = false;
+            dynoSpeedMsRef.current = 0;
+          }
+          setDynoState({
+            active: !done,
+            finished: done,
+            progress: prog,
+            currentRpm: rpm,
+            currentKmh: speedKmh,
+            currentPs: out.ps,
+            currentKw: out.kw,
+            currentNm: out.nm,
+            peakPs: pkPs,
+            peakNm: pkNm,
+            samples: done ? m.curve : upTo,
+          });
+        }
+      } else {
+        // Gentle live idle soundtrack when engine sound is enabled in Garage/Tuning/Dyno
+        engineSound.update({
+          rpm: p.idleRpm,
+          idleRpm: p.idleRpm,
+          revLimitRpm: p.revLimitRpm,
+          throttle: 0,
+          load: 0.05,
+          displacementCc: p.displacementCc,
+          exhaustResonance: p.exhaustResonance,
+          soundTimbre: p.soundTimbre,
+        });
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  // Keyboard controls for driving, shifting, wheelie, reset & dock toggle
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const code = e.code;
+
+      if (code === 'KeyH') {
+        setDockCollapsed((prev) => !prev);
+        return;
+      }
+
+      if (viewModeRef.current !== 'drive') return;
+
+      if (code === 'KeyW' || code === 'ArrowUp') {
+        e.preventDefault();
+        inputsRef.current = { ...inputsRef.current, throttle: 1 };
+      } else if (code === 'KeyS' || code === 'ArrowDown') {
+        e.preventDefault();
+        inputsRef.current = { ...inputsRef.current, brake: 1, rearBrake: 0.6 };
+      } else if (code === 'Space') {
+        e.preventDefault();
+        inputsRef.current = { ...inputsRef.current, leanBack: true };
+      } else if (code === 'KeyA' || code === 'ArrowLeft') {
+        inputsRef.current = { ...inputsRef.current, steer: -1 };
+      } else if (code === 'KeyD' || code === 'ArrowRight') {
+        inputsRef.current = { ...inputsRef.current, steer: 1 };
+      } else if (code === 'KeyE' || code === 'ShiftLeft' || code === 'ShiftRight') {
+        const next = requestManualShift(simStateRef.current, paramsRef.current, 1);
+        if (next.gear !== simStateRef.current.gear) {
+          engineSound.playShiftCut();
+          simStateRef.current = next;
+          setHudSim(next);
+        }
+      } else if (code === 'KeyQ') {
+        const next = requestManualShift(simStateRef.current, paramsRef.current, -1);
+        if (next.gear !== simStateRef.current.gear) {
+          simStateRef.current = next;
+          setHudSim(next);
+        }
+      } else if (code === 'KeyR') {
+        resetDriveState();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const code = e.code;
+      if (code === 'KeyW' || code === 'ArrowUp') {
+        if (!gasLockedRef.current) {
+          inputsRef.current = { ...inputsRef.current, throttle: 0 };
+        }
+      } else if (code === 'KeyS' || code === 'ArrowDown') {
+        inputsRef.current = { ...inputsRef.current, brake: 0, rearBrake: 0 };
+      } else if (code === 'Space') {
+        inputsRef.current = { ...inputsRef.current, leanBack: false };
+      } else if (code === 'KeyA' || code === 'ArrowLeft' || code === 'KeyD' || code === 'ArrowRight') {
+        inputsRef.current = { ...inputsRef.current, steer: 0 };
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [resetDriveState]);
+
+  // Handlers
+  const handleSelectVehicle = useCallback((vehicleId: string) => {
+    const nextVehicle = getVehicleById(vehicleId);
+    setSetup((prev) => ({
+      ...createDefaultSetup(nextVehicle),
+      parts: {
+        ...prev.parts,
+        // Preserve compatible motor/exhaust setup when browsing models so comparing feels effortless!
+        fairingColor: 'paint-oem',
+      },
+      frontSprocket: nextVehicle.defaultFrontSprocket ?? 13,
+      rearSprocket: nextVehicle.defaultRearSprocket ?? 52,
+    }));
+  }, []);
+
+  const handleSelectPart = useCallback((category: PartCategory, partId: string) => {
+    setSetup((prev) => ({
+      ...prev,
+      parts: {
+        ...prev.parts,
+        [category]: partId,
+      },
+    }));
+  }, []);
+
+  const handleApplyPreset = useCallback((presetId: string) => {
+    const preset = SETUP_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setSetup((prev) => preset.apply(prev, getVehicleById(prev.vehicleId)));
+  }, []);
+
+  const handleStartDyno = useCallback(() => {
+    dynoProgressRef.current = 0;
+    dynoActiveRef.current = true;
+    dynoRpmRef.current = Math.max(2500, paramsRef.current.idleRpm * 1.4);
+    dynoSpeedMsRef.current = 2.0;
+    setDynoState({
+      active: true,
+      finished: false,
+      progress: 0,
+      currentRpm: dynoRpmRef.current,
+      currentKmh: msToKmh(2.0),
+      currentPs: 0,
+      currentKw: 0,
+      currentNm: 0,
+      peakPs: 0,
+      peakNm: 0,
+      samples: [],
+    });
+  }, []);
+
+  const handleSetInput = useCallback((patch: Partial<SimInputs>) => {
+    inputsRef.current = { ...inputsRef.current, ...patch };
+  }, []);
+
+  const handleManualShift = useCallback((dir: 1 | -1) => {
+    const next = requestManualShift(simStateRef.current, paramsRef.current, dir);
+    if (next.gear !== simStateRef.current.gear) {
+      if (dir === 1) engineSound.playShiftCut();
+      simStateRef.current = next;
+      setHudSim(next);
+    }
+  }, []);
+
+  const handleSaveBuild = useCallback(
+    (name: string) => {
+      const updated = saveBuildToStorage(name, setup, metrics.peakPs, metrics.theoreticalTopSpeedKmh);
+      setSavedBuilds(updated);
+    },
+    [setup, metrics]
+  );
+
+  const handleLoadBuild = useCallback((build: SavedBuild) => {
+    setSetup(build.setup);
+  }, []);
+
+  const handleDeleteBuild = useCallback((id: string) => {
+    setSavedBuilds(deleteSavedBuild(id));
+  }, []);
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#0F1115] text-[#F1F5F9]">
+      {/* Persistent full-viewport 3D WebGL scene */}
+      <ScooterViewport
+        setup={setup}
+        viewMode={viewMode}
+        xrayMode={xrayMode}
+        cameraPreset={cameraPreset}
+        simStateRef={simStateRef}
+        dynoActive={dynoState.active}
+        dynoActiveRef={dynoActiveRef}
+        dynoRpmRef={dynoRpmRef}
+        dynoSpeedMsRef={dynoSpeedMsRef}
+      />
+
+      {/* Top 3-zone header bar (clean, single-line, zero subtitle clutter) */}
+      <header className="fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 py-1.5 sm:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
+        {/* Zone 1: Brand wordmark */}
+        <span className="font-display font-bold text-base sm:text-lg tracking-wide text-white whitespace-nowrap shrink-0">
+          SCOOTERLAB X
+        </span>
+
+        {/* Zone 2: Concise single-line navigation tabs (second full-width row on mobile portrait) */}
+        <nav aria-label="Hauptnavigation" className="order-3 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-center gap-1 sm:gap-5 border-t border-white/[0.06] sm:border-t-0 pt-1 sm:pt-0">
+          {NAV_TABS.map((tab) => {
+            const active = viewMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setViewMode(tab.id);
+                  if (tab.id === 'drive') resetDriveState();
+                  if (tab.id === 'tuning') setDockCollapsed(false);
+                }}
+                className={`px-2 py-1 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                  active
+                    ? 'text-white border-orange-500'
+                    : 'text-slate-400 hover:text-slate-100 border-transparent'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: PWA install + single primary audio control showing TRUE AudioContext state */}
+        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={() => setSoundOpen((prev) => !prev)}
+            aria-expanded={soundOpen}
+            aria-label="Audio-Steuerung öffnen"
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              audioStatus.status === 'running'
+                ? 'bg-orange-500 text-slate-950 hover:bg-orange-400'
+                : 'bg-white/[0.08] text-slate-100 hover:bg-white/[0.14] border border-white/12'
+            }`}
+          >
+            {audioStatus.status === 'running' ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Ton aktiv</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Ton aus</span>
+              </>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Sound control popover */}
+      <SoundPopover
+        open={soundOpen}
+        onClose={() => setSoundOpen(false)}
+        audioStatus={audioStatus}
+        onToggle={() => {
+          void engineSound.toggle();
+        }}
+        onVolumeChange={(v) => engineSound.setVolume(v)}
+        onStartEngine={() => {
+          void engineSound.playStartBurst();
+        }}
+        onTestRev={() => {
+          void engineSound.playRevBlip();
+        }}
+      />
+
+      {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
+      {viewMode !== 'drive' && (
+        <div className="fixed top-[86px] sm:top-16 left-4 sm:left-6 z-10 pointer-events-none max-w-[360px]">
+          <h1 className="font-display font-bold text-lg sm:text-xl text-white leading-tight">
+            {vehicle.brand} {vehicle.model}
+          </h1>
+          <div className="text-xs text-slate-300 mt-0.5 font-mono-num">
+            {metrics.peakPs.toFixed(1)} PS · {metrics.peakNm.toFixed(1)} Nm · ~{metrics.theoreticalTopSpeedKmh.toFixed(0)} km/h
+            <span className="text-slate-500 font-sans"> · {vehicle.drivetrain === 'manual' ? '6-Gang' : 'Automatik'}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible bottom dock (Garage / Tuning / Prüfstand) */}
+      <ControlDock
+        viewMode={viewMode}
+        vehicle={vehicle}
+        setup={setup}
+        metrics={metrics}
+        xrayMode={xrayMode}
+        cameraPreset={cameraPreset}
+        dynoState={dynoState}
+        savedBuilds={savedBuilds}
+        collapsed={dockCollapsed}
+        onToggleCollapse={() => setDockCollapsed((prev) => !prev)}
+        onSelectVehicle={handleSelectVehicle}
+        onSelectPart={handleSelectPart}
+        onUpdateSetup={(patch) => setSetup((prev) => ({ ...prev, ...patch }))}
+        onApplyPreset={handleApplyPreset}
+        onSetXrayMode={setXrayMode}
+        onSetCameraPreset={setCameraPreset}
+        onStartDyno={handleStartDyno}
+        onSaveBuild={handleSaveBuild}
+        onLoadBuild={handleLoadBuild}
+        onDeleteBuild={handleDeleteBuild}
+        onGoToDrive={() => {
+          resetDriveState();
+          setViewMode('drive');
+        }}
+      />
+
+      {/* Live Driving Simulation HUD & Galaxy S22 Touch Controls */}
+      {viewMode === 'drive' && (
+        <DriveHud
+          vehicle={vehicle}
+          metrics={metrics}
+          sim={hudSim}
+          autoShift={autoShift}
+          gasLocked={gasLocked}
+          onToggleGasLock={() => {
+            setGasLocked((prev) => {
+              const next = !prev;
+              gasLockedRef.current = next;
+              inputsRef.current = { ...inputsRef.current, throttle: next ? 1 : 0 };
+              return next;
+            });
+          }}
+          onToggleAutoShift={() => setAutoShift((prev) => !prev)}
+          onSetInput={handleSetInput}
+          onManualShift={handleManualShift}
+          onReset={resetDriveState}
+        />
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}
