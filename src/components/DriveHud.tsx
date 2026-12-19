@@ -125,68 +125,27 @@ export const DriveHud: React.FC<DriveHudProps> = ({
 
   return (
     <>
-      {/* Minimal clean floating telemetry strip */}
-      <div className="fixed top-[84px] sm:top-14 left-1/2 -translate-x-1/2 z-20 w-[min(760px,calc(100vw-20px))] pointer-events-none">
-        <div className="bg-[#0d1016]/82 border border-white/[0.08] rounded-2xl px-4 py-2.5 flex flex-col gap-2">
-          {/* Sleek RPM progress bar */}
-          <div className="w-full h-1 rounded-full bg-white/[0.09] overflow-hidden">
-            <div
-              className={`h-full transition-[width] duration-75 ${
-                rpmPct > 92 ? 'bg-rose-500' : rpmPct > 74 ? 'bg-orange-500' : 'bg-sky-400'
-              }`}
-              style={{ width: `${rpmPct}%` }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            {/* Hero Speed */}
-            <div className="flex items-baseline gap-1.5 shrink-0">
-              <span className="font-display font-bold text-3xl sm:text-4xl leading-none text-white tabular-nums">
-                {speedKmh.toFixed(0)}
-              </span>
-              <span className="text-[11px] font-medium text-slate-400">km/h</span>
-            </div>
-
-            {/* Clean inline metrics */}
-            <div className="flex items-center gap-3 sm:gap-5 font-mono-num text-xs sm:text-sm overflow-hidden">
-              <div className="text-right">
-                <span className="text-white font-semibold">{Math.round(sim.rpm)}</span>
-                <span className="text-[10px] text-slate-400 ml-1">U/min</span>
-              </div>
-              <div className="text-right">
-                <span className="text-orange-400 font-semibold">{sim.currentPs.toFixed(1)}</span>
-                <span className="text-[10px] text-slate-400 ml-1">PS</span>
-              </div>
-              <div className="hidden sm:block text-right">
-                <span className="text-sky-400 font-semibold">{sim.currentNm.toFixed(1)}</span>
-                <span className="text-[10px] text-slate-400 ml-1">Nm</span>
-              </div>
-              <div className="hidden md:block text-right">
-                <span className="text-slate-100 font-semibold">{sim.accelMs2.toFixed(2)}</span>
-                <span className="text-[10px] text-slate-400 ml-1">m/s²</span>
-              </div>
-              <div className="text-right text-[11px] font-sans font-semibold text-slate-200 truncate max-w-[92px] sm:max-w-[130px]">
-                {sim.cvtStatusText}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.06] text-[10px] sm:text-[11px] font-mono-num text-slate-400">
-            <span>
-              Vmax <span className="text-slate-200">{metrics.theoreticalTopSpeedKmh.toFixed(0)} km/h</span>
-              {' · '}Peak <span className="text-slate-200">{sim.peakRecordedKmh.toFixed(0)}</span>
-            </span>
-            <span>
-              0–50 <span className="text-slate-200">{sim.zeroTo50S ? `${sim.zeroTo50S.toFixed(2)}s` : '—'}</span>
-              {' · '}0–100 <span className="text-slate-200">{sim.zeroTo100S ? `${sim.zeroTo100S.toFixed(2)}s` : '—'}</span>
-              {wheelieDeg > 3 && (
-                <>
-                  {' · '}
-                  <span className="text-orange-400">{wheelieDeg.toFixed(0)}°</span>
-                </>
-              )}
-            </span>
-          </div>
+      {/* Open-road minimal corner readout — NO box blocking the road or sky */}
+      <div className="fixed top-[84px] sm:top-15 left-3.5 sm:left-6 z-20 pointer-events-none select-none">
+        <div className="flex items-baseline gap-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+          <span className="font-display font-bold text-4xl sm:text-5xl leading-none text-white tabular-nums">
+            {speedKmh.toFixed(0)}
+          </span>
+          <span className="text-xs font-medium text-slate-300">km/h</span>
+        </div>
+        <div className="w-36 sm:w-44 h-1 rounded-full bg-white/15 overflow-hidden mt-1.5">
+          <div
+            className={`h-full transition-[width] duration-75 ${
+              rpmPct > 92 ? 'bg-rose-500' : rpmPct > 74 ? 'bg-orange-500' : 'bg-sky-400'
+            }`}
+            style={{ width: `${rpmPct}%` }}
+          />
+        </div>
+        <div className="flex items-center gap-2.5 mt-1 font-mono-num text-[11px] sm:text-xs drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+          <span className="text-slate-100 font-semibold">{Math.round(sim.rpm)} <span className="text-slate-400 font-normal">U/min</span></span>
+          <span className="text-orange-400 font-semibold">{sim.currentPs.toFixed(1)} PS</span>
+          <span className="text-slate-300 font-sans">{sim.cvtStatusText}</span>
+          {wheelieDeg > 3 && <span className="text-amber-300 font-semibold">{wheelieDeg.toFixed(0)}°</span>}
         </div>
       </div>
 

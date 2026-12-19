@@ -474,6 +474,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       frameId = window.setTimeout(poll, 5);
     }
 
+    let wasDrive = false;
+    let prevDriveLateralM = 0;
+
     function updateScene(dt: number) {
       const mode = viewModeRef.current;
       const sim = simStateRef.current;
@@ -483,18 +486,41 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       garageGroup.visible = mode === 'garage' || mode === 'tuning';
       dynoGroup.visible = isDyno;
       trackGroup.visible = isDrive;
+      controls.enabled = true;
 
       if (isDrive) {
         scene.background = new THREE.Color('#131b26');
-        scene.fog = new THREE.Fog('#131b26', 18, 95);
-        controls.enabled = false;
+        scene.fog = new THREE.Fog('#131b26', 24, 120);
+        controls.maxDistance = 9.5;
+        controls.minDistance = 1.15;
+        if (!wasDrive) {
+          wasDrive = true;
+          prevDriveLateralM = sim.lateralM;
+          const isPortrait = camera.aspect < 0.85;
+          const backDist = isPortrait ? 4.5 : 3.35;
+          const sideOffset = isPortrait ? 0.3 : 0.72;
+          controls.target.set(0.85, 0.52, sim.lateralM);
+          camera.position.set(-backDist, isPortrait ? 1.62 : 1.48, sim.lateralM + sideOffset);
+          camera.fov = 44;
+          camera.updateProjectionMatrix();
+          controls.update();
+          camTransitionActive = false;
+        }
       } else {
         scene.background = new THREE.Color('#101319');
         scene.fog = new THREE.Fog('#101319', 14, 72);
-        controls.enabled = true;
+        controls.maxDistance = 6.8;
+        controls.minDistance = 1.05;
+        if (wasDrive) {
+          wasDrive = false;
+          const pose = getPresetPose(cameraPresetRef.current);
+          desiredCamPos.copy(pose.pos);
+          desiredTarget.copy(pose.target);
+          camTransitionActive = true;
+        }
       }
 
-      // Smooth camera transition
+      // Smooth camera transition (Garage / Tuning / Dyno presets)
       if (camTransitionActive && !isDrive) {
         const k = 1 - Math.exp(-7 * dt);
         camera.position.lerp(desiredCamPos, k);
@@ -526,19 +552,23 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         shadowDisc.position.set(0.62, 0.008, sim.lateralM);
         shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
 
-        // Dynamic chase camera with subtle speed FOV widening & wheelie kick
+        // Subtle speed FOV sensation without hijacking the user's free camera angle
         const speedKmh = sim.speedMs * 3.6;
-        const targetFov = 42 + Math.min(18, speedKmh * 0.11);
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5 * dt));
+        const targetFov = 44 + Math.min(16, speedKmh * 0.1);
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
         camera.updateProjectionMatrix();
 
-        const isPortrait = camera.aspect < 0.85;
-        const backDist = (isPortrait ? 4.35 : 3.25) + Math.min(0.65, speedKmh * 0.003);
-        const sideOffset = isPortrait ? 0.22 : 0.68;
-        _vecA.set(-backDist, (isPortrait ? 1.52 : 1.42) + sim.wheelieAngleRad * 0.22, sim.lateralM * 0.85 + sideOffset);
-        _vecB.set(1.25, 0.58 + sim.wheelieAngleRad * 0.24, sim.lateralM);
-        camera.position.lerp(_vecA, 1 - Math.exp(-6 * dt));
-        camera.lookAt(_vecB);
+        // Shift camera & orbit target by exact same lateral delta so orbiting never fights back
+        const dz = sim.lateralM - prevDriveLateralM;
+        prevDriveLateralM = sim.lateralM;
+        if (Math.abs(dz) > 0.0001) {
+          camera.position.z += dz;
+          controls.target.z += dz;
+        }
+        // Gentle vertical target tracking during wheelies
+        const desiredY = 0.52 + sim.wheelieAngleRad * 0.22;
+        controls.target.y += (desiredY - controls.target.y) * (1 - Math.exp(-6 * dt));
+        controls.update();
       } else if (isDyno) {
         vehicleRig.root.position.set(0, 0, 0);
         vehicleRig.root.rotation.y = 0;
