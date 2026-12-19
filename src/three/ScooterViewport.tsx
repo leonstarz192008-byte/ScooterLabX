@@ -537,8 +537,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         updateTrackProps(sim.distanceM);
 
         // Lateral steering & wheelie pitch directly around rear tire contact patch!
-        vehicleRig.root.position.set(0, 0, sim.lateralM);
+        vehicleRig.root.position.set(0, sim.crashRollRad * 0.14, sim.lateralM);
         vehicleRig.root.rotation.y = sim.headingRad * 0.45;
+        vehicleRig.root.rotation.x = sim.crashRollRad;
         vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
         vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
         vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
@@ -572,6 +573,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       } else if (isDyno) {
         vehicleRig.root.position.set(0, 0, 0);
         vehicleRig.root.rotation.y = 0;
+        vehicleRig.root.rotation.x = 0;
         vehicleRig.pitchPivot.rotation.z = 0;
         shadowDisc.position.set(0.62, 0.008, 0);
         shadowDisc.scale.set(1, 1, 1);
@@ -596,6 +598,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         // Garage / Tuning studio idle state
         vehicleRig.root.position.set(0, 0, 0);
         vehicleRig.root.rotation.y = 0;
+        vehicleRig.root.rotation.x = 0;
         vehicleRig.pitchPivot.rotation.z = 0;
         vehicleRig.frontWheelSpin.rotation.z = 0;
         vehicleRig.rearWheelSpin.rotation.z = 0;

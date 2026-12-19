@@ -7,7 +7,9 @@ import {
   Trash2,
   Check,
   AlertTriangle,
+  Lock,
 } from 'lucide-react';
+import { formatEur, getPartPrice, getVehiclePrice } from '../data/economy';
 import {
   PART_CATEGORIES,
   SETUP_PRESETS,
@@ -49,6 +51,11 @@ interface ControlDockProps {
   onLoadBuild: (build: SavedBuild) => void;
   onDeleteBuild: (id: string) => void;
   onGoToDrive: () => void;
+  cash: number;
+  unlockedVehicles: string[];
+  unlockedParts: string[];
+  onUnlockVehicle: (vehicleId: string, price: number) => boolean;
+  onUnlockPart: (partId: string, price: number) => boolean;
 }
 
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
@@ -86,11 +93,22 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onLoadBuild,
   onDeleteBuild,
   onGoToDrive,
+  cash,
+  unlockedVehicles,
+  unlockedParts,
+  onUnlockVehicle,
+  onUnlockPart,
 }) => {
   const [brandFilter, setBrandFilter] = useState<string>('Alle');
   const [tuningGroup, setTuningGroup] = useState<'motor' | 'auspuff_ansaug' | 'antrieb' | 'fahrwerk_optik' | 'setups'>('motor');
   const [activeCategory, setActiveCategory] = useState<PartCategory>('cylinder');
   const [saveName, setSaveName] = useState('');
+  const [pendingUnlock, setPendingUnlock] = useState<
+    | { kind: 'vehicle'; id: string; label: string; price: number }
+    | { kind: 'part'; id: string; category: PartCategory; label: string; price: number }
+    | null
+  >(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
 
   const brands = useMemo(() => {
     const uniq = Array.from(new Set(VEHICLES.map((v) => v.brand)));
@@ -206,32 +224,95 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                   </button>
                 </div>
 
+                {/* Inline unlock bar for locked vehicle */}
+                {pendingUnlock?.kind === 'vehicle' && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs">
+                    <div className="min-w-0 truncate text-slate-200">
+                      <span className="font-semibold text-white">{pendingUnlock.label}</span> ·{' '}
+                      <span className="font-mono-num text-amber-300">{formatEur(pendingUnlock.price)}</span>
+                      {unlockError && <span className="ml-2 text-rose-300">{unlockError}</span>}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingUnlock(null);
+                          setUnlockError(null);
+                        }}
+                        className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white"
+                      >
+                        Abbrechen
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cash < pendingUnlock.price}
+                        onClick={() => {
+                          if (onUnlockVehicle(pendingUnlock.id, pendingUnlock.price)) {
+                            onSelectVehicle(pendingUnlock.id);
+                            setPendingUnlock(null);
+                            setUnlockError(null);
+                          } else {
+                            setUnlockError('Zu wenig Geld — fahr Wheelies!');
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-[11px] disabled:opacity-45"
+                      >
+                        {cash < pendingUnlock.price ? 'Zu wenig €' : 'Kaufen'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex gap-2 overflow-x-auto dock-scroll pb-0.5">
                   {filteredVehicles.map((v) => {
                     const selected = v.id === vehicle.id;
+                    const price = getVehiclePrice(v.id);
+                    const owned = price === 0 || unlockedVehicles.includes(v.id);
                     return (
                       <button
                         key={v.id}
                         type="button"
-                        onClick={() => onSelectVehicle(v.id)}
+                        onClick={() => {
+                          if (owned) {
+                            setPendingUnlock(null);
+                            setUnlockError(null);
+                            onSelectVehicle(v.id);
+                          } else {
+                            setUnlockError(cash < price ? 'Zu wenig €' : null);
+                            setPendingUnlock({
+                              kind: 'vehicle',
+                              id: v.id,
+                              label: `${v.brand} ${v.model}`,
+                              price,
+                            });
+                          }
+                        }}
                         className={`shrink-0 text-left w-[178px] rounded-xl px-3 py-2 border transition-colors ${
                           selected
                             ? 'bg-orange-500/14 border-orange-500/60 text-white'
-                            : 'bg-white/[0.03] border-white/[0.06] text-slate-200 hover:bg-white/[0.06]'
+                            : owned
+                              ? 'bg-white/[0.03] border-white/[0.06] text-slate-200 hover:bg-white/[0.06]'
+                              : 'bg-white/[0.02] border-white/[0.05] text-slate-400 hover:bg-white/[0.05]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="text-xs font-semibold truncate">
                             {v.brand} {v.model}
                           </span>
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: v.chassis.defaultPrimaryColor }}
-                            aria-hidden="true"
-                          />
+                          {owned ? (
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: v.chassis.defaultPrimaryColor }}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                          )}
                         </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                          {v.year} · {v.drivetrain === 'manual' ? '6-Gang' : 'Automatik'} · {v.dryWeightKg} kg
+                        <div className="text-[10px] text-slate-400 mt-0.5 truncate font-mono-num">
+                          {owned
+                            ? `${v.year} · ${v.drivetrain === 'manual' ? '6-Gang' : 'Automatik'} · ${v.dryWeightKg} kg`
+                            : `Freischalten: ${formatEur(price)}`}
                         </div>
                       </button>
                     );
@@ -359,33 +440,95 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       ))}
                     </div>
 
+                    {/* Inline unlock bar for locked tuning part */}
+                    {pendingUnlock?.kind === 'part' && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs">
+                        <div className="min-w-0 truncate text-slate-200">
+                          <span className="font-semibold text-white">{pendingUnlock.label}</span> ·{' '}
+                          <span className="font-mono-num text-amber-300">{formatEur(pendingUnlock.price)}</span>
+                          {unlockError && <span className="ml-2 text-rose-300">{unlockError}</span>}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingUnlock(null);
+                              setUnlockError(null);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white"
+                          >
+                            Abbrechen
+                          </button>
+                          <button
+                            type="button"
+                            disabled={cash < pendingUnlock.price}
+                            onClick={() => {
+                              if (onUnlockPart(pendingUnlock.id, pendingUnlock.price)) {
+                                onSelectPart(pendingUnlock.category, pendingUnlock.id);
+                                setPendingUnlock(null);
+                                setUnlockError(null);
+                              } else {
+                                setUnlockError('Zu wenig Geld!');
+                              }
+                            }}
+                            className="px-3 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-[11px] disabled:opacity-45"
+                          >
+                            {cash < pendingUnlock.price ? 'Zu wenig €' : 'Kaufen'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex gap-2 overflow-x-auto dock-scroll pb-0.5">
                       {categoryParts.map((part) => {
                         const active = setup.parts[effectiveCategory] === part.id;
+                        const price = getPartPrice(part.id);
+                        const owned = price === 0 || unlockedParts.includes(part.id);
                         return (
                           <button
                             key={part.id}
                             type="button"
-                            onClick={() => onSelectPart(effectiveCategory, part.id)}
+                            onClick={() => {
+                              if (owned) {
+                                setPendingUnlock(null);
+                                setUnlockError(null);
+                                onSelectPart(effectiveCategory, part.id);
+                              } else {
+                                setUnlockError(cash < price ? 'Zu wenig €' : null);
+                                setPendingUnlock({
+                                  kind: 'part',
+                                  id: part.id,
+                                  category: effectiveCategory,
+                                  label: part.name,
+                                  price,
+                                });
+                              }
+                            }}
                             className={`shrink-0 text-left w-[178px] px-3 py-2 rounded-xl border transition-colors ${
                               active
                                 ? 'bg-orange-500/14 border-orange-500/65'
-                                : 'bg-white/[0.03] border-white/[0.06] hover:bg-white/[0.06]'
+                                : owned
+                                  ? 'bg-white/[0.03] border-white/[0.06] hover:bg-white/[0.06]'
+                                  : 'bg-white/[0.02] border-white/[0.05] opacity-85 hover:opacity-100'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-1.5">
                               <span className="text-xs font-semibold text-white truncate">{part.name}</span>
                               {active ? (
                                 <Check className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                              ) : (
+                              ) : owned ? (
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
                                   style={{ backgroundColor: part.visual.color === 'OEM' ? vehicle.chassis.defaultPrimaryColor : part.visual.color }}
                                   aria-hidden="true"
                                 />
+                              ) : (
+                                <Lock className="w-3 h-3 text-amber-400 shrink-0" />
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-400 mt-0.5 truncate">{part.brand}</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5 truncate font-mono-num">
+                              {owned ? part.brand : `${formatEur(price)} · ${part.brand}`}
+                            </div>
                           </button>
                         );
                       })}

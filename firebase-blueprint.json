@@ -43,6 +43,98 @@
         }
       },
       "required": ["id", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private player progression, wallet, records, and unlocked vehicles/parts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "friendCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "cash": { "type": "integer", "description": "Current spendable balance in EUR." },
+        "totalEarned": { "type": "integer", "description": "Lifetime EUR earned from wheelies and speed runs." },
+        "bestWheelieSec": { "type": "number" },
+        "bestWheelieDeg": { "type": "number" },
+        "bestTopSpeedKmh": { "type": "number" },
+        "unlockedVehicles": { "type": "array" },
+        "unlockedParts": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "friendCode",
+        "cash",
+        "totalEarned",
+        "bestWheelieSec",
+        "bestWheelieDeg",
+        "bestTopSpeedKmh",
+        "unlockedVehicles",
+        "unlockedParts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FriendLink": {
+      "title": "FriendLink",
+      "description": "Owner-private reference to another player on the leaderboard.",
+      "type": "object",
+      "properties": {
+        "friendUid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "friendCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["friendUid", "friendCode", "displayName", "addedAt"]
+    },
+    "FriendCodeEntry": {
+      "title": "FriendCodeEntry",
+      "description": "Public lookup mapping an 8-character friend code to a player UID and display name (no PII).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "uid", "displayName", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public ranking entry showcasing a player's best tuning setup and records (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "friendCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "vehicleId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "tierLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "setupSummary": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "peakPs": { "type": "number" },
+        "topSpeedKmh": { "type": "number" },
+        "bestWheelieSec": { "type": "number" },
+        "bestWheelieDeg": { "type": "number" },
+        "setupScore": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "friendCode",
+        "vehicleId",
+        "vehicleName",
+        "tierLabel",
+        "setupSummary",
+        "peakPs",
+        "topSpeedKmh",
+        "bestWheelieSec",
+        "bestWheelieDeg",
+        "setupScore",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -53,6 +145,22 @@
     "/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceRegistration" },
       "description": "Private write-once sentinel docs guaranteeing each deviceId increments /stats/global at most once."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user progression, cash, unlocks, and personal records."
+    },
+    "/users/{uid}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendLink" },
+      "description": "Private list of added friends per user."
+    },
+    "/friendCodes/{code}": {
+      "schema": { "$ref": "#/entities/FriendCodeEntry" },
+      "description": "Exact-match friend code lookup (no list access)."
+    },
+    "/leaderboard/{uid}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public leaderboard entries containing only display name, setup specs, and score."
     }
   }
 }

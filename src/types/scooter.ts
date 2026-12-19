@@ -255,6 +255,20 @@ export interface SimState {
   peakRecordedAccel: number;
   peakWheelieDeg: number;
   cvtStatusText: string;
+  // Risk/reward wheelie cash, crash & multiplier state
+  crashed: boolean;
+  crashRollRad: number;
+  wheelieActive: boolean;
+  wheelieTimeS: number;
+  bestRunWheelieS: number;
+  pendingCash: number;
+  comboMultiplier: number;
+  comboLabel: string;
+  bankedCashDelta: number; // emitted once when combo/speed cash banks
+  lastBankedCash: number;
+  lastBankedTimerS: number;
+  lastCrashLostCash: number;
+  speedBonusAccum: number;
 }
 
 export interface DynoRunState {
@@ -283,3 +297,27 @@ export interface AudioStatusInfo {
 }
 
 export type CameraPreset = 'hero' | 'engine' | 'exhaust' | 'cockpit' | 'rear' | 'chase';
+
+export interface LeaderboardEntry {
+  uid: string;
+  displayName: string;
+  friendCode: string;
+  vehicleId: string;
+  vehicleName: string;
+  tierLabel: string;
+  setupSummary: string;
+  peakPs: number;
+  topSpeedKmh: number;
+  bestWheelieSec: number;
+  bestWheelieDeg: number;
+  setupScore: number;
+  updatedAt?: unknown;
+}
+
+export interface FriendLink {
+  friendUid: string;
+  friendCode: string;
+  displayName: string;
+  addedAt?: unknown;
+}
+

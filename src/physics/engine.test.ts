@@ -111,3 +111,82 @@ test('Wheelie physics: original 50cc stays planted, 100cc TwoFast lifts cleanly 
     `100cc TwoFast wheelie (${twoFast.state.peakWheelieDeg.toFixed(1)}°) should vastly exceed stock (${stock.state.peakWheelieDeg.toFixed(1)}°)`
   );
 });
+
+test('Wheelie risk/reward: clean landing banks cash with multiplier, holding too far crashes', () => {
+  const setup = buildPreset('yamaha-aerox-2008', 'twofast_100');
+  const params = resolveSetupParams(setup);
+
+  // Clean wheelie into balance point (~45 deg) + drop nose via brake -> banks cash > 0
+  let s = createInitialSimState(params);
+  let totalBanked = 0;
+  let sawMultiplier = 1;
+  for (let i = 0; i < 90; i++) {
+    s = stepSimulation(s, params, { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: true, steer: 0 }, 0.02, true);
+    if (s.comboMultiplier > sawMultiplier) sawMultiplier = s.comboMultiplier;
+    totalBanked += s.bankedCashDelta;
+    if (s.wheelieAngleRad * 180 / Math.PI > 45) break;
+  }
+  for (let i = 0; i < 120; i++) {
+    s = stepSimulation(s, params, { throttle: 0, brake: 0, rearBrake: 1, clutch: 0, leanBack: false, steer: 0 }, 0.02, true);
+    totalBanked += s.bankedCashDelta;
+  }
+  assert.ok(s.crashed === false, 'Dropping front wheel cleanly should not crash');
+  assert.ok(sawMultiplier >= 1.5, `Expected multiplier >= 1.5x, got ${sawMultiplier}`);
+  assert.ok(totalBanked > 0, `Expected positive banked cash on clean landing, got ${totalBanked}`);
+
+  // Holding full gas + leanBack relentlessly -> tips past 74 deg & crashes
+  let c = createInitialSimState(params);
+  for (let i = 0; i < 350; i++) {
+    c = stepSimulation(c, params, { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: true, steer: 0 }, 0.02, true);
+    if (c.crashed) break;
+  }
+  assert.equal(c.crashed, true, 'Holding full gas + leanBack past balance point must tip over and crash');
+  assert.equal(c.pendingCash, 0, 'Crashing must clear unbanked combo cash');
+});
+
+test('Mod settings: PIN verification, wheelieControl anti-loop prevents crash, power & cash boosts apply', async () => {
+  const { DEFAULT_MOD_SETTINGS, verifyModCode } = await import('../types/mods');
+  assert.equal(verifyModCode('190708'), true);
+  assert.equal(verifyModCode(' 190708 '), true);
+  assert.equal(verifyModCode('000000'), false);
+
+  const setup = buildPreset('yamaha-aerox-2008', 'twofast_100');
+  const params = resolveSetupParams(setup);
+
+  // Anti-loop enabled at 50 deg: holding full gas + leanBack relentlessly must NOT crash
+  let controlled = createInitialSimState(params);
+  for (let i = 0; i < 350; i++) {
+    controlled = stepSimulation(
+      controlled,
+      params,
+      { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: true, steer: 0 },
+      0.02,
+      true,
+      { ...DEFAULT_MOD_SETTINGS, wheelieControl: true, wheelieTargetDeg: 50, cashBoostMult: 5 }
+    );
+  }
+  assert.equal(controlled.crashed, false, 'wheelieControl must prevent tipping over');
+  assert.ok(
+    controlled.peakWheelieDeg <= 56 && controlled.peakWheelieDeg >= 30,
+    `Expected controlled peak wheelie near 50°, got ${controlled.peakWheelieDeg.toFixed(1)}°`
+  );
+
+  // Power boost accelerates noticeably faster than default 1.0x
+  let base = createInitialSimState(params);
+  let boosted = createInitialSimState(params);
+  for (let i = 0; i < 100; i++) {
+    base = stepSimulation(base, params, { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: false, steer: 0 }, 0.02, true);
+    boosted = stepSimulation(
+      boosted,
+      params,
+      { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: false, steer: 0 },
+      0.02,
+      true,
+      { ...DEFAULT_MOD_SETTINGS, powerBoostMult: 2.5 }
+    );
+  }
+  assert.ok(
+    boosted.speedMs > base.speedMs * 1.25,
+    `Expected boosted speed (${msToKmh(boosted.speedMs).toFixed(1)}) > 1.25x base (${msToKmh(base.speedMs).toFixed(1)})`
+  );
+});

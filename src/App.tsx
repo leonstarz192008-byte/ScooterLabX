@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Users, Volume2, VolumeX } from 'lucide-react';
+import { Trophy, User, Users, Volume2, VolumeX } from 'lucide-react';
 import { engineSound } from './audio/engineSound';
+import { CommunityModal } from './components/CommunityModal';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
+import { ModMenuModal } from './components/ModMenuModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SoundPopover } from './components/SoundPopover';
+import { formatEur } from './data/economy';
+import { useAccount } from './hooks/useAccount';
 import { usePlayerCount } from './hooks/usePlayerCount';
+import { DEFAULT_MOD_SETTINGS, ModSettings } from './types/mods';
 import {
   createDefaultSetup,
   SETUP_PRESETS,
@@ -56,6 +61,13 @@ export default function App() {
   const [gasLocked, setGasLocked] = useState(false);
   const [savedBuilds, setSavedBuilds] = useState<SavedBuild[]>(() => loadSavedBuilds());
   const playerCount = usePlayerCount();
+  const account = useAccount();
+  const [communityOpen, setCommunityOpen] = useState(false);
+  const [communityTab, setCommunityTab] = useState<'leaderboard' | 'friends' | 'account'>('leaderboard');
+  const [modOpen, setModOpen] = useState(false);
+  const [modUnlocked, setModUnlocked] = useState(false);
+  const [modSettings, setModSettings] = useState<ModSettings>(DEFAULT_MOD_SETTINGS);
+  const logoTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
 
   // Initialize with Yamaha Aerox R 50 in stock configuration (user can switch to any of 20 models!)
   const [setup, setSetup] = useState<TuningSetup>(() => createDefaultSetup(VEHICLES[0]));
@@ -77,11 +89,17 @@ export default function App() {
   const viewModeRef = useRef(viewMode);
   const autoShiftRef = useRef(autoShift);
   const gasLockedRef = useRef(gasLocked);
+  const modSettingsRef = useRef(modSettings);
+  const earnCashRef = useRef(account.earnCash);
+  const recordDriveStatsRef = useRef(account.recordDriveStats);
   paramsRef.current = params;
   metricsRef.current = metrics;
   viewModeRef.current = viewMode;
   autoShiftRef.current = autoShift;
   gasLockedRef.current = gasLocked;
+  modSettingsRef.current = modSettings;
+  earnCashRef.current = account.earnCash;
+  recordDriveStatsRef.current = account.recordDriveStats;
 
   const inputsRef = useRef<SimInputs>({
     throttle: 0,
@@ -180,8 +198,17 @@ export default function App() {
           p,
           effectiveInputs,
           dt,
-          autoShiftRef.current
+          autoShiftRef.current,
+          modSettingsRef.current
         );
+        if (next.crashed && gasLockedRef.current) {
+          gasLockedRef.current = false;
+          setGasLocked(false);
+        }
+        if (next.bankedCashDelta > 0) {
+          earnCashRef.current(next.bankedCashDelta);
+          recordDriveStatsRef.current(next.peakRecordedKmh, next.bestRunWheelieS, next.peakWheelieDeg);
+        }
         if (next.gear !== lastGear && next.gear > lastGear && p.vehicle.drivetrain === 'manual') {
           engineSound.playShiftCut();
         }
@@ -280,6 +307,12 @@ export default function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const code = e.code;
 
+      if (code === 'F9') {
+        e.preventDefault();
+        setModOpen((prev) => !prev);
+        return;
+      }
+
       if (code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
         return;
@@ -366,11 +399,28 @@ export default function App() {
     }));
   }, []);
 
-  const handleApplyPreset = useCallback((presetId: string) => {
-    const preset = SETUP_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setSetup((prev) => preset.apply(prev, getVehicleById(prev.vehicleId)));
-  }, []);
+  const handleApplyPreset = useCallback(
+    (presetId: string) => {
+      const preset = SETUP_PRESETS.find((p) => p.id === presetId);
+      if (!preset) return;
+      const ownedSet = new Set(account.progression.unlockedParts);
+      setSetup((prev) => {
+        const target = preset.apply(prev, getVehicleById(prev.vehicleId));
+        const filteredParts = { ...prev.parts };
+        (Object.keys(target.parts) as PartCategory[]).forEach((cat) => {
+          const partId = target.parts[cat];
+          if (ownedSet.has(partId)) {
+            filteredParts[cat] = partId;
+          }
+        });
+        return {
+          ...target,
+          parts: filteredParts,
+        };
+      });
+    },
+    [account.progression.unlockedParts]
+  );
 
   const handleStartDyno = useCallback(() => {
     dynoProgressRef.current = 0;
@@ -438,9 +488,22 @@ export default function App() {
 
       {/* Top 3-zone header bar (clean, single-line, zero subtitle clutter) */}
       <header className="safe-header fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 pb-1.5 sm:pb-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
-        {/* Zone 1: Brand wordmark + compact live player count */}
+        {/* Zone 1: Brand wordmark (5x tap opens Mod Menu key dialog) + compact live player count */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          <span className="font-display font-bold text-base sm:text-lg tracking-wide text-white whitespace-nowrap shrink-0">
+          <span
+            onClick={() => {
+              const now = Date.now();
+              const prev = logoTapRef.current;
+              const nextCount = now - prev.lastTs < 1200 ? prev.count + 1 : 1;
+              if (nextCount >= 5) {
+                logoTapRef.current = { count: 0, lastTs: 0 };
+                setModOpen(true);
+              } else {
+                logoTapRef.current = { count: nextCount, lastTs: now };
+              }
+            }}
+            className="font-display font-bold text-base sm:text-lg tracking-wide text-white whitespace-nowrap shrink-0 select-none cursor-default"
+          >
             SCOOTERLAB X
           </span>
           {playerCount !== null && (
@@ -480,15 +543,52 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: PWA install + single primary audio control showing TRUE AudioContext state */}
-        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+        {/* Zone 3: Cash + Leaderboard/Friends + Account + PWA + Audio */}
+        <div className="order-2 sm:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setCommunityTab('account');
+              setCommunityOpen(true);
+            }}
+            aria-label="Guthaben und Konto"
+            className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono-num text-[11px] font-semibold whitespace-nowrap shrink-0"
+          >
+            {formatEur(account.progression.cash)}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCommunityTab('leaderboard');
+              setCommunityOpen(true);
+            }}
+            aria-label="Rangliste und Freunde"
+            className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 hover:text-orange-400 transition-colors shrink-0"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCommunityTab('account');
+              setCommunityOpen(true);
+            }}
+            aria-label={account.user ? `Profil: ${account.displayName}` : 'Anmelden'}
+            className={`relative p-1.5 rounded-lg border transition-colors shrink-0 ${
+              account.user
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-slate-200'
+            }`}
+          >
+            <User className="w-3.5 h-3.5" />
+          </button>
           <PWAInstallButton />
           <button
             type="button"
             onClick={() => setSoundOpen((prev) => !prev)}
             aria-expanded={soundOpen}
             aria-label="Audio-Steuerung öffnen"
-            className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
               audioStatus.status === 'running'
                 ? 'bg-orange-500 text-slate-950 hover:bg-orange-400'
                 : 'bg-white/[0.08] text-slate-100 hover:bg-white/[0.14] border border-white/12'
@@ -497,12 +597,12 @@ export default function App() {
             {audioStatus.status === 'running' ? (
               <>
                 <Volume2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Ton aktiv</span>
+                <span className="hidden md:inline">Ton aktiv</span>
               </>
             ) : (
               <>
                 <VolumeX className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Ton aus</span>
+                <span className="hidden md:inline">Ton aus</span>
               </>
             )}
           </button>
@@ -565,6 +665,36 @@ export default function App() {
           resetDriveState();
           setViewMode('drive');
         }}
+        cash={account.progression.cash}
+        unlockedVehicles={account.progression.unlockedVehicles}
+        unlockedParts={account.progression.unlockedParts}
+        onUnlockVehicle={account.unlockVehicle}
+        onUnlockPart={account.unlockPart}
+      />
+
+      <CommunityModal
+        open={communityOpen}
+        initialTab={communityTab}
+        onClose={() => setCommunityOpen(false)}
+        account={account}
+        vehicle={vehicle}
+        setup={setup}
+        metrics={metrics}
+        onOpenModMenu={() => setModOpen(true)}
+      />
+
+      <ModMenuModal
+        open={modOpen}
+        unlocked={modUnlocked}
+        settings={modSettings}
+        cash={account.progression.cash}
+        onClose={() => setModOpen(false)}
+        onUnlockSuccess={() => setModUnlocked(true)}
+        onLock={() => setModUnlocked(false)}
+        onUpdateSettings={(patch) => setModSettings((prev) => ({ ...prev, ...patch }))}
+        onResetSettings={() => setModSettings(DEFAULT_MOD_SETTINGS)}
+        onAddCash={account.earnCash}
+        onUnlockAll={account.unlockAll}
       />
 
       {/* Live Driving Simulation HUD & Galaxy S22 Touch Controls */}

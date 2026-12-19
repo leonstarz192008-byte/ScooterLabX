@@ -15,6 +15,18 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
     function isValidId(id) {
       return id is string &&
         id.size() >= 1 &&
@@ -27,6 +39,16 @@ service cloud.firestore {
         id.size() >= 8 &&
         id.size() <= 64 &&
         id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFriendCode(code) {
+      return code is string &&
+        code.size() == 8 &&
+        code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 2 && name.size() <= 20;
     }
 
     function isValidGlobalStats(data) {
@@ -47,6 +69,121 @@ service cloud.firestore {
         data.id == deviceId &&
         data.createdAt is timestamp &&
         data.createdAt == request.time;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'friendCode',
+          'cash',
+          'totalEarned',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'bestTopSpeedKmh',
+          'unlockedVehicles',
+          'unlockedParts',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'friendCode',
+          'cash',
+          'totalEarned',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'bestTopSpeedKmh',
+          'unlockedVehicles',
+          'unlockedParts',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidDisplayName(data.displayName) &&
+        isValidFriendCode(data.friendCode) &&
+        data.cash is int && data.cash >= 0 && data.cash <= 100000000 &&
+        data.totalEarned is int && data.totalEarned >= 0 && data.totalEarned <= 100000000 &&
+        data.bestWheelieSec is number && data.bestWheelieSec >= 0 && data.bestWheelieSec <= 3600 &&
+        data.bestWheelieDeg is number && data.bestWheelieDeg >= 0 && data.bestWheelieDeg <= 90 &&
+        data.bestTopSpeedKmh is number && data.bestTopSpeedKmh >= 0 && data.bestTopSpeedKmh <= 300 &&
+        data.unlockedVehicles is list && data.unlockedVehicles.size() > 0 && data.unlockedVehicles.size() <= 30 && data.unlockedVehicles[0] is string &&
+        data.unlockedParts is list && data.unlockedParts.size() > 0 && data.unlockedParts.size() <= 150 && data.unlockedParts[0] is string &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidFriendLink(data, friendUid) {
+      return data.keys().hasAll(['friendUid', 'friendCode', 'displayName', 'addedAt']) &&
+        data.keys().hasOnly(['friendUid', 'friendCode', 'displayName', 'addedAt']) &&
+        isValidId(data.friendUid) &&
+        data.friendUid == friendUid &&
+        isValidFriendCode(data.friendCode) &&
+        isValidDisplayName(data.displayName) &&
+        data.addedAt is timestamp &&
+        data.addedAt == request.time;
+    }
+
+    function isValidFriendCodeEntry(data, code) {
+      return data.keys().hasAll(['code', 'uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'uid', 'displayName', 'updatedAt']) &&
+        isValidFriendCode(data.code) &&
+        data.code == code &&
+        isValidId(data.uid) &&
+        isValidDisplayName(data.displayName) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'friendCode',
+          'vehicleId',
+          'vehicleName',
+          'tierLabel',
+          'setupSummary',
+          'peakPs',
+          'topSpeedKmh',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'setupScore',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'friendCode',
+          'vehicleId',
+          'vehicleName',
+          'tierLabel',
+          'setupSummary',
+          'peakPs',
+          'topSpeedKmh',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'setupScore',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidDisplayName(data.displayName) &&
+        isValidFriendCode(data.friendCode) &&
+        isValidId(data.vehicleId) && data.vehicleId.size() <= 64 &&
+        data.vehicleName is string && data.vehicleName.size() >= 2 && data.vehicleName.size() <= 60 &&
+        data.tierLabel is string && data.tierLabel.size() >= 2 && data.tierLabel.size() <= 40 &&
+        data.setupSummary is string && data.setupSummary.size() >= 2 && data.setupSummary.size() <= 120 &&
+        data.peakPs is number && data.peakPs >= 0 && data.peakPs <= 60 &&
+        data.topSpeedKmh is number && data.topSpeedKmh >= 0 && data.topSpeedKmh <= 250 &&
+        data.bestWheelieSec is number && data.bestWheelieSec >= 0 && data.bestWheelieSec <= 3600 &&
+        data.bestWheelieDeg is number && data.bestWheelieDeg >= 0 && data.bestWheelieDeg <= 90 &&
+        data.setupScore is int && data.setupScore >= 0 && data.setupScore <= 250000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
     }
 
     function statsPath() {
@@ -95,6 +232,106 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().friendCode == existing().friendCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'cash',
+          'totalEarned',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'bestTopSpeedKmh',
+          'unlockedVehicles',
+          'unlockedParts',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /friends/{friendUid} {
+        allow get: if isValidId(uid) && isValidId(friendUid) && isOwner(uid);
+        allow list: if isOwner(uid);
+
+        allow create: if isVerified() &&
+          isOwner(uid) &&
+          isValidId(uid) &&
+          isValidId(friendUid) &&
+          friendUid != uid &&
+          isValidFriendLink(incoming(), friendUid);
+
+        allow update: if false;
+
+        allow delete: if isVerified() && isOwner(uid) && isValidId(uid) && isValidId(friendUid);
+      }
+    }
+
+    match /friendCodes/{code} {
+      allow get: if isSignedIn() && isValidFriendCode(code);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidFriendCode(code) &&
+        isValidFriendCodeEntry(incoming(), code) &&
+        incoming().uid == request.auth.uid;
+
+      allow update: if isVerified() &&
+        isValidFriendCode(code) &&
+        isValidFriendCodeEntry(incoming(), code) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().code == existing().code &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /leaderboard/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if resource.data.setupScore >= 0;
+
+      allow create: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidLeaderboardEntry(incoming(), uid);
+
+      allow update: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidLeaderboardEntry(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().friendCode == existing().friendCode &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'vehicleId',
+          'vehicleName',
+          'tierLabel',
+          'setupSummary',
+          'peakPs',
+          'topSpeedKmh',
+          'bestWheelieSec',
+          'bestWheelieDeg',
+          'setupScore',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isOwner(uid) && isValidId(uid);
     }
   }
 }

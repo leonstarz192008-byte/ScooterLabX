@@ -1,5 +1,6 @@
 import { getPartById } from '../data/parts';
 import { getVehicleById } from '../data/vehicles';
+import { ModSettings } from '../types/mods';
 import {
   EngineCurvePoint,
   SetupMetrics,
@@ -689,6 +690,19 @@ export function createInitialSimState(params: ResolvedSetupParams): SimState {
     peakRecordedAccel: 0,
     peakWheelieDeg: 0,
     cvtStatusText: params.vehicle.drivetrain === 'cvt' ? 'Leerlauf' : '1. Gang',
+    crashed: false,
+    crashRollRad: 0,
+    wheelieActive: false,
+    wheelieTimeS: 0,
+    bestRunWheelieS: 0,
+    pendingCash: 0,
+    comboMultiplier: 1.0,
+    comboLabel: '',
+    bankedCashDelta: 0,
+    lastBankedCash: 0,
+    lastBankedTimerS: 0,
+    lastCrashLostCash: 0,
+    speedBonusAccum: 0,
   };
 }
 
@@ -725,10 +739,27 @@ export function stepSimulation(
   params: ResolvedSetupParams,
   inputs: SimInputs,
   dtRaw: number,
-  autoShiftManual = true
+  autoShiftManual = true,
+  mods?: ModSettings
 ): SimState {
   const dt = clamp(dtRaw, 0.001, 0.05);
-  const s: SimState = { ...prev };
+  const s: SimState = { ...prev, bankedCashDelta: 0 };
+  if (s.lastBankedTimerS > 0) s.lastBankedTimerS = Math.max(0, s.lastBankedTimerS - dt);
+
+  // If bike already tipped over, slide cleanly to a stop and flop onto its side
+  if (s.crashed) {
+    s.throttleSmooth *= 1 - clamp(dt * 8, 0, 1);
+    s.speedMs = Math.max(0, s.speedMs - 9.5 * dt);
+    s.accelMs2 = -9.5;
+    s.rpm += (params.idleRpm * 0.7 - s.rpm) * clamp(dt * 6, 0, 1);
+    s.distanceM += s.speedMs * dt;
+    s.wheelRotationRad += (s.speedMs / params.wheelRadiusRearM) * dt;
+    s.crashRollRad += (1.38 - s.crashRollRad) * clamp(dt * 7, 0, 1);
+    s.wheelieAngleRad += (0.28 - s.wheelieAngleRad) * clamp(dt * 5, 0, 1);
+    s.load = 0;
+    s.cvtStatusText = 'Umgekippt!';
+    return s;
+  }
 
   s.throttleSmooth += (clamp(inputs.throttle, 0, 1) - s.throttleSmooth) * clamp(dt * 12, 0, 1);
   if (s.shiftTimerS > 0) s.shiftTimerS = Math.max(0, s.shiftTimerS - dt);
@@ -799,13 +830,14 @@ export function stepSimulation(
   s.rpm = clamp(s.rpm, params.idleRpm, params.revLimitRpm);
   s.clutchEngaged = clutchEngaged;
 
-  // Engine output at current RPM & throttle
+  // Engine output at current RPM & throttle (with optional Mod power boost)
   const fullOut = evaluateEngineAtRpm(params, s.rpm);
   const netThrottleFactor = effThrottle;
   const engineBrakingFactor = effThrottle < 0.05 && clutchEngaged > 0.4 && s.speedMs > 0.5 ? -0.14 : 0;
+  const powerBoost = mods ? clamp(mods.powerBoostMult, 1.0, 3.0) : 1.0;
 
-  const enginePs = fullOut.ps * netThrottleFactor;
-  const engineNm = fullOut.nm * netThrottleFactor + fullOut.nm * engineBrakingFactor;
+  const enginePs = fullOut.ps * netThrottleFactor * powerBoost;
+  const engineNm = (fullOut.nm * netThrottleFactor + fullOut.nm * engineBrakingFactor) * powerBoost;
   const wheelTorqueNm = engineNm * totalRatio * params.drivetrainEfficiency * clutchEngaged;
 
   // Traction-limited drive force (Semi-Slicks launch harder than knobby tires)
@@ -866,13 +898,15 @@ export function stepSimulation(
   const liftTorqueNm = Math.max(0, driveForceN) * effectiveCgHeightM * Math.cos(theta * 0.5);
   const gravityTorqueNm = params.totalMassKg * GRAVITY * effectiveCgRearM * Math.cos(theta + Math.atan2(effectiveCgHeightM, effectiveCgRearM) * 0.35);
   const aeroDownTorqueNm = dragForceN * (effectiveCgHeightM * 0.55);
-  // Rider lean-back gives a mild clutch-up tug only when meaningful power is applied
+  // Rider lean-back gives a stronger clutch-up tug so wheelies & over-balance risk feel exciting
+  const easyLift = mods?.easyWheelie ? 1.85 : 1.0;
+  const easyExtra = mods?.easyWheelie && inputs.leanBack && effThrottle > 0.2 ? 320 : 0;
   const riderTugTorqueNm =
-    inputs.leanBack && effThrottle > 0.3 && s.speedMs > 1.2 && s.speedMs < 36
-      ? Math.min(280, driveForceN * 0.24)
+    inputs.leanBack && effThrottle > 0.25 && s.speedMs > 1.0 && s.speedMs < 40
+      ? Math.min(680, (driveForceN * 0.34 + 65) * easyLift + easyExtra)
       : 0;
-  // Rear brake cleanly drops the front wheel down
-  const rearBrakeDropTorqueNm = inputs.rearBrake * 650;
+  // Rear brake cleanly drops the front wheel down to save a steep wheelie
+  const rearBrakeDropTorqueNm = inputs.rearBrake * 780;
 
   let netPitchTorque = liftTorqueNm + riderTugTorqueNm - gravityTorqueNm - aeroDownTorqueNm - rearBrakeDropTorqueNm;
 
@@ -881,23 +915,49 @@ export function stepSimulation(
     s.wheelieAngleRad = 0;
     s.wheelieVelRadS = 0;
   } else {
-    // Natural pitch damping + soft upper balance point limit around 54 deg
-    const damping = 4.2 * s.wheelieVelRadS * inertiaPitch * 0.03;
-    const maxAngleRad = (54 * Math.PI) / 180;
-    if (theta > maxAngleRad - 0.12) {
-      netPitchTorque -= (theta - (maxAngleRad - 0.12)) * 2200;
+    const antiLoop = Boolean(mods?.wheelieControl);
+    const targetDeg = clamp(mods?.wheelieTargetDeg ?? 54, 35, 65);
+    const targetRad = (targetDeg * Math.PI) / 180;
+    const balancePointRad = (55 * Math.PI) / 180;
+    const crashAngleRad = (74 * Math.PI) / 180;
+
+    if (antiLoop) {
+      // Wheelie Control smoothly caps & holds pitch right around the chosen balance angle
+      if (theta > targetRad - 0.1) {
+        netPitchTorque -= (theta - (targetRad - 0.1)) * 4200;
+      }
+      if (theta > targetRad - 0.04 && s.wheelieVelRadS > 0) {
+        s.wheelieVelRadS *= 1 - clamp(dt * 12, 0, 1);
+      }
+    } else if (theta > balancePointRad && inputs.rearBrake < 0.15) {
+      // Past ~55 deg balance point, leaning back & staying on gas tips you past 74 deg!
+      netPitchTorque += (theta - balancePointRad) * 950;
     }
+
+    const damping = 3.6 * s.wheelieVelRadS * inertiaPitch * 0.03;
     const alpha = (netPitchTorque - damping) / inertiaPitch;
     s.wheelieVelRadS += alpha * dt;
-    s.wheelieVelRadS *= 1 - clamp(dt * 2.2, 0, 1);
+    s.wheelieVelRadS *= 1 - clamp(dt * 2.0, 0, 1);
     s.wheelieAngleRad += s.wheelieVelRadS * dt;
 
     if (s.wheelieAngleRad < 0) {
       s.wheelieAngleRad = 0;
       s.wheelieVelRadS = Math.max(0, -s.wheelieVelRadS * 0.22); // realistic fork compression bounce
-    } else if (s.wheelieAngleRad > maxAngleRad) {
-      s.wheelieAngleRad = maxAngleRad;
+    } else if (antiLoop && s.wheelieAngleRad > targetRad) {
+      s.wheelieAngleRad = targetRad;
       s.wheelieVelRadS = Math.min(0, s.wheelieVelRadS);
+    } else if (!antiLoop && s.wheelieAngleRad >= crashAngleRad) {
+      // Tipped over backwards! Crash loses the unbanked combo cash
+      s.wheelieAngleRad = crashAngleRad;
+      s.wheelieVelRadS = 0;
+      s.crashed = true;
+      s.lastCrashLostCash = Math.round(s.pendingCash);
+      s.pendingCash = 0;
+      s.wheelieActive = false;
+      s.wheelieTimeS = 0;
+      s.comboMultiplier = 1.0;
+      s.comboLabel = '';
+      s.cvtStatusText = 'Umgekippt!';
     }
   }
 
@@ -913,6 +973,63 @@ export function stepSimulation(
   if (s.accelMs2 > s.peakRecordedAccel) s.peakRecordedAccel = s.accelMs2;
   const wheelieDeg = (s.wheelieAngleRad * 180) / Math.PI;
   if (wheelieDeg > s.peakWheelieDeg) s.peakWheelieDeg = wheelieDeg;
+
+  // =========================================================================
+  // WHEELIE CASH, SPEED BONUS & DYNAMIC MULTIPLIERS
+  // =========================================================================
+  if (!s.crashed) {
+    const cashBoost = mods ? clamp(mods.cashBoostMult, 1.0, 10.0) : 1.0;
+    const speedBonus =
+      kmh >= 135 ? 2.5 : kmh >= 100 ? 1.75 : kmh >= 70 ? 1.0 : kmh >= 40 ? 0.5 : 0;
+
+    if (wheelieDeg >= 10 && kmh >= 8) {
+      s.wheelieActive = true;
+      s.wheelieTimeS += dt;
+      if (s.wheelieTimeS > s.bestRunWheelieS) s.bestRunWheelieS = s.wheelieTimeS;
+
+      const durationBonus = Math.min(3.0, Math.floor(s.wheelieTimeS / 0.8) * 0.25);
+      const balanceBonus = wheelieDeg >= 34 && wheelieDeg <= 64 ? 1.0 : 0;
+      const mult = clamp(1.0 + durationBonus + speedBonus + balanceBonus, 1.0, 8.0);
+      s.comboMultiplier = mult;
+      const tags: string[] = ['Wheelie'];
+      if (balanceBonus > 0) tags.push('Balance');
+      if (speedBonus >= 1.0) tags.push('Speed');
+      s.comboLabel = tags.join(' + ');
+
+      s.pendingCash += 18 * mult * cashBoost * dt;
+    } else {
+      // Clean landing banks the active wheelie combo immediately!
+      if (s.wheelieActive && wheelieDeg <= 6) {
+        const landed = Math.round(s.pendingCash);
+        if (landed > 0) {
+          s.bankedCashDelta += landed;
+          s.lastBankedCash = landed;
+          s.lastBankedTimerS = 2.4;
+        }
+        s.pendingCash = 0;
+        s.wheelieActive = false;
+        s.wheelieTimeS = 0;
+      }
+
+      // High-speed multiplier cash ticks directly into wallet every 15 €
+      if (kmh >= 55) {
+        const spdMult = clamp(1.0 + speedBonus, 1.0, 4.0);
+        s.comboMultiplier = spdMult;
+        s.comboLabel = kmh >= 110 ? 'Topspeed' : 'Highspeed';
+        s.speedBonusAccum += 5.5 * spdMult * cashBoost * dt;
+        if (s.speedBonusAccum >= 15) {
+          const payout = Math.floor(s.speedBonusAccum);
+          s.speedBonusAccum -= payout;
+          s.bankedCashDelta += payout;
+          s.lastBankedCash = payout;
+          s.lastBankedTimerS = 1.6;
+        }
+      } else if (!s.wheelieActive) {
+        s.comboMultiplier = 1.0;
+        s.comboLabel = '';
+      }
+    }
+  }
 
   return s;
 }
