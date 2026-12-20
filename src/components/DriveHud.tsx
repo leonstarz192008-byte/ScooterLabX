@@ -1,12 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw, ArrowUp, ArrowDown, Lock, Unlock } from 'lucide-react';
-import { SetupMetrics, SimInputs, SimState, VehicleSpec } from '../types/scooter';
+import {
+  RotateCcw,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  Lock,
+  Unlock,
+} from 'lucide-react';
+import {
+  DriveMode,
+  SetupMetrics,
+  SimInputs,
+  SimState,
+  VehicleSpec,
+} from '../types/scooter';
 import { msToKmh } from '../physics/engine';
 
 interface DriveHudProps {
   vehicle: VehicleSpec;
   metrics: SetupMetrics;
   sim: SimState;
+  driveMode: DriveMode;
+  onChangeDriveMode: (mode: DriveMode) => void;
   autoShift: boolean;
   gasLocked: boolean;
   onToggleGasLock: () => void;
@@ -19,7 +35,7 @@ interface DriveHudProps {
 /**
  * Multi-touch & mouse resilient hold control hook.
  * Avoids iframe pointer-capture drops and Android long-press pointercancel bugs
- * so holding GAS (even while pressing Wheelie with the other thumb) never cuts out.
+ * so holding GAS (even while pressing Wheelie or Steering with the other thumb) never cuts out.
  */
 function useHoldButton(onStart: () => void, onEnd: () => void) {
   const [pressed, setPressed] = useState(false);
@@ -52,7 +68,6 @@ function useHoldButton(onStart: () => void, onEnd: () => void) {
         onStartRef.current();
       },
       onTouchMove: (e: React.TouchEvent) => {
-        // Prevent Android Chrome from turning thumb micro-slides into scroll/cancel
         e.preventDefault();
       },
       onTouchEnd: (e: React.TouchEvent) => {
@@ -63,7 +78,6 @@ function useHoldButton(onStart: () => void, onEnd: () => void) {
         }
       },
       onTouchCancel: (e: React.TouchEvent) => {
-        // Only release if no finger remains on this control
         if (e.targetTouches.length === 0) {
           setPressed(false);
           onEndRef.current();
@@ -93,6 +107,8 @@ export const DriveHud: React.FC<DriveHudProps> = ({
   vehicle,
   metrics,
   sim,
+  driveMode,
+  onChangeDriveMode,
   autoShift,
   gasLocked,
   onToggleGasLock,
@@ -105,6 +121,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
   const rpmPct = Math.min(100, (sim.rpm / Math.max(1, metrics.revLimitRpm)) * 100);
   const wheelieDeg = (sim.wheelieAngleRad * 180) / Math.PI;
   const isManual = vehicle.drivetrain === 'manual';
+  const isChase = driveMode === 'chase';
 
   const gasHold = useHoldButton(
     () => onSetInput({ throttle: 1 }),
@@ -119,6 +136,14 @@ export const DriveHud: React.FC<DriveHudProps> = ({
   const wheelieHold = useHoldButton(
     () => onSetInput({ leanBack: true }),
     () => onSetInput({ leanBack: false })
+  );
+  const steerLeftHold = useHoldButton(
+    () => onSetInput({ steer: -1 }),
+    () => onSetInput({ steer: 0 })
+  );
+  const steerRightHold = useHoldButton(
+    () => onSetInput({ steer: 1 }),
+    () => onSetInput({ steer: 0 })
   );
 
   const gasActive = gasHold.pressed || gasLocked || sim.throttleSmooth > 0.2;
@@ -141,7 +166,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
             style={{ width: `${rpmPct}%` }}
           />
         </div>
-        <div className="flex items-center gap-2.5 mt-1 font-mono-num text-[11px] sm:text-xs drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 max-w-[205px] sm:max-w-none font-mono-num text-[11px] sm:text-xs drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
           <span className="text-slate-100 font-semibold">{Math.round(sim.rpm)} <span className="text-slate-400 font-normal">U/min</span></span>
           <span className="text-orange-400 font-semibold">{sim.currentPs.toFixed(1)} PS</span>
           <span className="text-slate-300 font-sans">{sim.cvtStatusText}</span>
@@ -184,14 +209,42 @@ export const DriveHud: React.FC<DriveHudProps> = ({
         )}
       </div>
 
-      {/* Crash overlay when tipped over */}
+      {/* Top-right compact Drive Mode switch */}
+      <div className="safe-top-overlay fixed right-3.5 sm:right-6 z-20 flex flex-col items-end gap-1.5">
+        <div className="flex items-center gap-1 bg-[#10131a]/88 border border-white/10 rounded-xl p-1 shadow-lg">
+          <button
+            type="button"
+            onClick={() => onChangeDriveMode('drag')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+              driveMode === 'drag'
+                ? 'bg-orange-500 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Dragstrip
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeDriveMode('chase')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+              driveMode === 'chase'
+                ? 'bg-orange-500 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            3D-Stadt
+          </button>
+        </div>
+      </div>
+
+      {/* Crash overlay */}
       {sim.crashed && (
         <div className="fixed inset-0 z-30 flex items-center justify-center pointer-events-none px-4">
-          <div className="pointer-events-auto flex flex-col items-center gap-2.5 bg-[#11151d]/92 border border-rose-500/45 rounded-2xl px-6 py-5 shadow-2xl">
+          <div className="pointer-events-auto flex flex-col items-center gap-2.5 bg-[#11151d]/94 border border-rose-500/45 rounded-2xl px-6 py-5 shadow-2xl">
             <div className="font-display font-bold text-2xl text-rose-400 tracking-wide">
               UMGEKIPPT!
             </div>
-            <div className="text-xs text-slate-300 font-mono-num">
+            <div className="text-xs text-slate-300 font-mono-num text-center">
               {sim.lastCrashLostCash > 0
                 ? `${sim.lastCrashLostCash} € Kombo verloren`
                 : 'Zu weit nach hinten gekippt'}
@@ -210,12 +263,41 @@ export const DriveHud: React.FC<DriveHudProps> = ({
 
       {/* Bottom minimalist touch & keyboard pedals */}
       <div className="safe-bottom-bar fixed left-0 right-0 z-20 px-3 sm:px-6 flex items-end justify-between gap-2 pointer-events-none">
-        {/* Left: Brake / Wheelie / Reset */}
-        <div className="flex items-end gap-2 pointer-events-auto">
+        {/* Left: Steering (in 3D-Stadt) + Brake + Wheelie + Reset */}
+        <div className="flex items-end gap-1.5 sm:gap-2 pointer-events-auto">
+          {isChase && (
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                aria-label="Links lenken"
+                className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl border flex items-center justify-center transition-colors ${
+                  steerLeftHold.pressed
+                    ? 'bg-sky-500 border-sky-300 text-slate-950 scale-[0.97]'
+                    : 'bg-[#12161e]/88 border-white/15 text-slate-100'
+                }`}
+                {...steerLeftHold.handlers}
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Rechts lenken"
+                className={`w-12 h-14 sm:w-14 sm:h-16 rounded-2xl border flex items-center justify-center transition-colors ${
+                  steerRightHold.pressed
+                    ? 'bg-sky-500 border-sky-300 text-slate-950 scale-[0.97]'
+                    : 'bg-[#12161e]/88 border-white/15 text-slate-100'
+                }`}
+                {...steerRightHold.handlers}
+              >
+                <ArrowRight className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             aria-label="Bremse"
-            className={`w-16 h-16 sm:w-18 sm:h-16 rounded-2xl border text-xs font-semibold flex items-center justify-center transition-colors ${
+            className={`w-14 h-14 sm:w-18 sm:h-16 rounded-2xl border text-xs font-semibold flex items-center justify-center transition-colors ${
               brakeHold.pressed
                 ? 'bg-rose-600 border-rose-400 text-white scale-[0.97]'
                 : 'bg-[#12161e]/88 border-white/12 text-slate-100'
@@ -228,7 +310,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
           <button
             type="button"
             aria-label="Wheelie"
-            className={`w-20 h-16 sm:w-22 sm:h-16 rounded-2xl border text-xs font-semibold flex items-center justify-center transition-colors ${
+            className={`w-16 h-14 sm:w-22 sm:h-16 rounded-2xl border text-xs font-semibold flex items-center justify-center transition-colors ${
               wheelieHold.pressed
                 ? 'bg-amber-500 border-amber-300 text-slate-950 scale-[0.97]'
                 : 'bg-[#12161e]/88 border-amber-500/35 text-amber-300'
@@ -242,7 +324,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
             type="button"
             onClick={onReset}
             aria-label="Fahrt zurücksetzen"
-            className="w-11 h-11 rounded-xl bg-[#12161e]/88 hover:bg-white/12 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors"
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#12161e]/88 hover:bg-white/12 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -303,7 +385,7 @@ export const DriveHud: React.FC<DriveHudProps> = ({
             <button
               type="button"
               aria-label="Gas geben"
-              className={`w-24 h-20 sm:w-28 sm:h-18 rounded-2xl font-display font-bold text-base flex items-center justify-center shadow-xl transition-transform ${
+              className={`w-22 h-16 sm:w-28 sm:h-18 rounded-2xl font-display font-bold text-base flex items-center justify-center shadow-xl transition-transform ${
                 gasActive
                   ? 'bg-orange-400 text-slate-950 scale-[0.97] ring-2 ring-orange-200/70'
                   : 'bg-orange-500 text-slate-950'

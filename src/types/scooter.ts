@@ -211,6 +211,24 @@ export interface SetupMetrics {
   wheelieCapability: 'sehr gering' | 'mittel' | 'stark' | 'extrem';
 }
 
+export type DriveMode = 'drag' | 'chase';
+
+export type PlateStyle = 'off' | 'normal' | 'schleifer';
+
+export interface PlateConfig {
+  style: PlateStyle;
+  textTop: string;
+  textBottom: string;
+  yearColor: 'blue' | 'green' | 'black';
+}
+
+export const DEFAULT_PLATE_CONFIG: PlateConfig = {
+  style: 'normal',
+  textTop: '684',
+  textBottom: 'SLX',
+  yearColor: 'blue',
+};
+
 export interface SimInputs {
   throttle: number; // 0..1
   brake: number; // 0..1
@@ -225,6 +243,10 @@ export interface SimState {
   timeS: number;
   distanceM: number;
   lateralM: number;
+  worldX: number;
+  worldZ: number;
+  worldHeadingRad: number;
+  leanAngleRad: number;
   headingRad: number;
   speedMs: number;
   rpm: number;

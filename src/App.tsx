@@ -25,17 +25,31 @@ import {
   resolveSetupParams,
   stepSimulation,
 } from './physics/engine';
+import { resolveCityCollision } from './physics/chase';
+import {
+  CustomModelKind,
+  CustomModelMeta,
+  deleteCustomModel,
+  fetchModelBytesFromUrl,
+  loadAllCustomModelMeta,
+  makeModelSlotKey,
+  saveCustomModel,
+} from './storage/customModelStore';
 import {
   deleteSavedBuild,
   loadSavedBuilds,
   saveBuildToStorage,
 } from './storage/savedBuilds';
+import { parseGlbFromBytes } from './three/customModelLoader';
 import { ScooterViewport } from './three/ScooterViewport';
 import {
   AudioStatusInfo,
   CameraPreset,
+  DEFAULT_PLATE_CONFIG,
+  DriveMode,
   DynoRunState,
   PartCategory,
+  PlateConfig,
   SavedBuild,
   SimInputs,
   SimState,
@@ -51,8 +65,31 @@ const NAV_TABS: Array<{ id: ViewMode; label: string }> = [
   { id: 'drive', label: 'Testfahrt' },
 ];
 
+const PLATE_STORAGE_KEY = 'scooterlab_plate_v1';
+
+function loadPlateConfig(): PlateConfig {
+  try {
+    const raw = localStorage.getItem(PLATE_STORAGE_KEY);
+    if (!raw) return DEFAULT_PLATE_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<PlateConfig>;
+    return {
+      style: parsed.style === 'off' || parsed.style === 'schleifer' ? parsed.style : 'normal',
+      textTop: typeof parsed.textTop === 'string' ? parsed.textTop.slice(0, 4) : DEFAULT_PLATE_CONFIG.textTop,
+      textBottom: typeof parsed.textBottom === 'string' ? parsed.textBottom.slice(0, 4) : DEFAULT_PLATE_CONFIG.textBottom,
+      yearColor:
+        parsed.yearColor === 'green' || parsed.yearColor === 'black' ? parsed.yearColor : 'blue',
+    };
+  } catch {
+    return DEFAULT_PLATE_CONFIG;
+  }
+}
+
 export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('garage');
+  const [driveMode, setDriveMode] = useState<DriveMode>('drag');
+  const [plateConfig, setPlateConfig] = useState<PlateConfig>(() => loadPlateConfig());
+  const [customModels, setCustomModels] = useState<CustomModelMeta[]>([]);
+  const [customModelsVersion, setCustomModelsVersion] = useState(0);
   const [xrayMode, setXrayMode] = useState<XrayMode>('solid');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('hero');
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -90,10 +127,15 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    void loadAllCustomModelMeta().then(setCustomModels);
+  }, []);
+
   // Refs for high-frequency 60Hz physics & rendering without React re-render overhead
   const paramsRef = useRef(params);
   const metricsRef = useRef(metrics);
   const viewModeRef = useRef(viewMode);
+  const driveModeRef = useRef(driveMode);
   const autoShiftRef = useRef(autoShift);
   const gasLockedRef = useRef(gasLocked);
   const modSettingsRef = useRef(modSettings);
@@ -102,6 +144,7 @@ export default function App() {
   paramsRef.current = params;
   metricsRef.current = metrics;
   viewModeRef.current = viewMode;
+  driveModeRef.current = driveMode;
   autoShiftRef.current = autoShift;
   gasLockedRef.current = gasLocked;
   modSettingsRef.current = modSettings;
@@ -195,19 +238,32 @@ export default function App() {
       const m = metricsRef.current;
 
       if (mode === 'drive') {
+        const isChase = driveModeRef.current === 'chase';
         const rawInputs = inputsRef.current;
         const effectiveInputs: SimInputs =
           gasLockedRef.current && rawInputs.brake < 0.1
             ? { ...rawInputs, throttle: 1 }
             : rawInputs;
-        const next = stepSimulation(
+        let next = stepSimulation(
           simStateRef.current,
           p,
           effectiveInputs,
           dt,
           autoShiftRef.current,
-          modSettingsRef.current
+          modSettingsRef.current,
+          isChase
         );
+        if (isChase) {
+          const col = resolveCityCollision(next.worldX, next.worldZ, 0.85);
+          if (col.hit) {
+            next = {
+              ...next,
+              worldX: col.x,
+              worldZ: col.z,
+              speedMs: next.speedMs * 0.45,
+            };
+          }
+        }
         if (next.crashed && gasLockedRef.current) {
           gasLockedRef.current = false;
           setGasLocked(false);
@@ -499,14 +555,97 @@ export default function App() {
       });
   }, []);
 
+  const handleUpdatePlate = useCallback((patch: Partial<PlateConfig>) => {
+    setPlateConfig((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(PLATE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage limits
+      }
+      return next;
+    });
+  }, []);
+
+  const handleChangeDriveMode = useCallback(
+    (nextMode: DriveMode) => {
+      setDriveMode(nextMode);
+      driveModeRef.current = nextMode;
+      resetDriveState();
+    },
+    [resetDriveState]
+  );
+
+  const handleLoadCustomModelUrl = useCallback(
+    async (kind: CustomModelKind, targetId: string, url: string) => {
+      try {
+        const fetched = await fetchModelBytesFromUrl(url);
+        await parseGlbFromBytes(fetched.bytes);
+        await saveCustomModel({
+          slotKey: makeModelSlotKey(kind, targetId),
+          kind,
+          targetId,
+          sourceLabel: fetched.label,
+          sourceUrl: fetched.normalizedUrl,
+          bytes: fetched.bytes,
+          updatedAt: Date.now(),
+        });
+        setCustomModels(await loadAllCustomModelMeta());
+        setCustomModelsVersion((v) => v + 1);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : '3D-Modell konnte nicht geladen werden.',
+        };
+      }
+    },
+    []
+  );
+
+  const handleUploadCustomModelFile = useCallback(
+    async (kind: CustomModelKind, targetId: string, file: File) => {
+      try {
+        const bytes = await file.arrayBuffer();
+        await parseGlbFromBytes(bytes);
+        await saveCustomModel({
+          slotKey: makeModelSlotKey(kind, targetId),
+          kind,
+          targetId,
+          sourceLabel: file.name,
+          bytes,
+          updatedAt: Date.now(),
+        });
+        setCustomModels(await loadAllCustomModelMeta());
+        setCustomModelsVersion((v) => v + 1);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Ungültige .glb/.gltf Datei.',
+        };
+      }
+    },
+    []
+  );
+
+  const handleDeleteCustomModel = useCallback(async (kind: CustomModelKind, targetId: string) => {
+    await deleteCustomModel(makeModelSlotKey(kind, targetId));
+    setCustomModels(await loadAllCustomModelMeta());
+    setCustomModelsVersion((v) => v + 1);
+  }, []);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F1115] text-[#F1F5F9]">
       {/* Persistent full-viewport 3D WebGL scene */}
       <ScooterViewport
         setup={setup}
         viewMode={viewMode}
+        driveMode={driveMode}
         xrayMode={xrayMode}
         cameraPreset={cameraPreset}
+        plateConfig={plateConfig}
+        customModelsVersion={customModelsVersion}
         simStateRef={simStateRef}
         dynoActive={dynoState.active}
         dynoActiveRef={dynoActiveRef}
@@ -702,6 +841,12 @@ export default function App() {
         onUnlockPart={account.unlockPart}
         previewingExhaustId={previewingExhaustId}
         onPreviewExhaust={handlePreviewExhaust}
+        plateConfig={plateConfig}
+        onUpdatePlate={handleUpdatePlate}
+        customModels={customModels}
+        onLoadCustomModelUrl={handleLoadCustomModelUrl}
+        onUploadCustomModelFile={handleUploadCustomModelFile}
+        onDeleteCustomModel={handleDeleteCustomModel}
       />
 
       <CommunityModal
@@ -735,6 +880,8 @@ export default function App() {
           vehicle={vehicle}
           metrics={metrics}
           sim={hudSim}
+          driveMode={driveMode}
+          onChangeDriveMode={handleChangeDriveMode}
           autoShift={autoShift}
           gasLocked={gasLocked}
           onToggleGasLock={() => {

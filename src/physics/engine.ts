@@ -661,6 +661,10 @@ export function createInitialSimState(params: ResolvedSetupParams): SimState {
     timeS: 0,
     distanceM: 0,
     lateralM: 0,
+    worldX: 0,
+    worldZ: 0,
+    worldHeadingRad: 0,
+    leanAngleRad: 0,
     headingRad: 0,
     speedMs: 0,
     rpm: params.idleRpm,
@@ -740,7 +744,8 @@ export function stepSimulation(
   inputs: SimInputs,
   dtRaw: number,
   autoShiftManual = true,
-  mods?: ModSettings
+  mods?: ModSettings,
+  freeSteer = false
 ): SimState {
   const dt = clamp(dtRaw, 0.001, 0.05);
   const s: SimState = { ...prev, bankedCashDelta: 0 };
@@ -859,17 +864,36 @@ export function stepSimulation(
   s.speedMs = Math.max(0, s.speedMs + accelMs2 * dt);
   s.accelMs2 = (s.speedMs - prevSpeedMs) / dt;
 
-  // Keep steering gentle & realistic
-  if (s.speedMs > 0.4) {
-    const steerRate = clamp(inputs.steer, -1, 1) * 0.55 * clamp(s.speedMs / 10, 0.25, 1.0);
-    s.headingRad = clamp(s.headingRad - steerRate * dt, -0.45, 0.45);
-    s.headingRad *= 1 - clamp(dt * 3.0, 0, 1);
-    s.lateralM = clamp(s.lateralM + Math.sin(s.headingRad) * s.speedMs * dt, -4.2, 4.2);
+  if (freeSteer) {
+    // Full 3D city steering & realistic corner lean angle
+    const steerInput = clamp(inputs.steer, -1, 1);
+    if (s.speedMs > 0.35) {
+      const speedTurnScale = clamp(s.speedMs / 7.5, 0.28, 1.0) * (1 - clamp((s.speedMs - 24) / 45, 0, 0.38));
+      const yawRate = 1.95 * speedTurnScale;
+      s.worldHeadingRad -= steerInput * yawRate * dt;
+    }
+    const targetLean = s.speedMs > 1.2 ? steerInput * clamp(s.speedMs / 16, 0.2, 0.56) : 0;
+    s.leanAngleRad += (targetLean - s.leanAngleRad) * clamp(dt * 9, 0, 1);
+    s.headingRad = s.worldHeadingRad;
+    s.worldX += Math.cos(s.worldHeadingRad) * s.speedMs * dt;
+    s.worldZ -= Math.sin(s.worldHeadingRad) * s.speedMs * dt;
+    s.distanceM += s.speedMs * dt;
   } else {
-    s.headingRad *= 0.85;
+    // Dragstrip lane steering
+    if (s.speedMs > 0.4) {
+      const steerRate = clamp(inputs.steer, -1, 1) * 0.55 * clamp(s.speedMs / 10, 0.25, 1.0);
+      s.headingRad = clamp(s.headingRad - steerRate * dt, -0.45, 0.45);
+      s.headingRad *= 1 - clamp(dt * 3.0, 0, 1);
+      s.lateralM = clamp(s.lateralM + Math.sin(s.headingRad) * s.speedMs * dt, -4.2, 4.2);
+    } else {
+      s.headingRad *= 0.85;
+    }
+    const targetLean = s.speedMs > 1.5 ? clamp(inputs.steer, -1, 1) * 0.22 : 0;
+    s.leanAngleRad += (targetLean - s.leanAngleRad) * clamp(dt * 8, 0, 1);
+    s.distanceM += Math.cos(s.headingRad) * s.speedMs * dt;
+    s.worldX = s.distanceM;
+    s.worldZ = s.lateralM;
   }
-
-  s.distanceM += Math.cos(s.headingRad) * s.speedMs * dt;
   s.wheelRotationRad += (s.speedMs / params.wheelRadiusRearM) * dt;
 
   // Update physical telemetry fields

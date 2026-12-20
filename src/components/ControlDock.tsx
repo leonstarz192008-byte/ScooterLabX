@@ -10,18 +10,24 @@ import {
   Lock,
   Play,
   Volume2,
+  Globe,
+  Upload,
 } from 'lucide-react';
 import { formatEur, getPartPrice, getVehiclePrice } from '../data/economy';
 import {
   PART_CATEGORIES,
   SETUP_PRESETS,
+  getPartById,
   getPartsByCategory,
 } from '../data/parts';
 import { VEHICLES } from '../data/vehicles';
+import { CustomModelKind, CustomModelMeta } from '../storage/customModelStore';
 import {
   CameraPreset,
   DynoRunState,
   PartCategory,
+  PlateConfig,
+  PlateStyle,
   SavedBuild,
   SetupMetrics,
   TuningSetup,
@@ -60,6 +66,12 @@ interface ControlDockProps {
   onUnlockPart: (partId: string, price: number) => boolean;
   previewingExhaustId?: string | null;
   onPreviewExhaust?: (exhaustId: string) => void;
+  plateConfig: PlateConfig;
+  onUpdatePlate: (patch: Partial<PlateConfig>) => void;
+  customModels: CustomModelMeta[];
+  onLoadCustomModelUrl: (kind: CustomModelKind, targetId: string, url: string) => Promise<{ ok: boolean; error?: string }>;
+  onUploadCustomModelFile: (kind: CustomModelKind, targetId: string, file: File) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteCustomModel: (kind: CustomModelKind, targetId: string) => Promise<void>;
 }
 
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
@@ -104,10 +116,21 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onUnlockPart,
   previewingExhaustId,
   onPreviewExhaust,
+  plateConfig,
+  onUpdatePlate,
+  customModels,
+  onLoadCustomModelUrl,
+  onUploadCustomModelFile,
+  onDeleteCustomModel,
 }) => {
   const [brandFilter, setBrandFilter] = useState<string>('Alle');
   const [tuningGroup, setTuningGroup] = useState<'motor' | 'auspuff_ansaug' | 'antrieb' | 'fahrwerk_optik' | 'setups'>('motor');
   const [activeCategory, setActiveCategory] = useState<PartCategory>('cylinder');
+  const [optikSubTab, setOptikSubTab] = useState<'parts' | 'plate' | 'custom_models'>('parts');
+  const [modelKind, setModelKind] = useState<CustomModelKind>('scooter');
+  const [modelUrlInput, setModelUrlInput] = useState('');
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelStatus, setModelStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveName, setSaveName] = useState('');
   const [pendingUnlock, setPendingUnlock] = useState<
     | { kind: 'vehicle'; id: string; label: string; price: number }
@@ -145,6 +168,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     () => getPartsByCategory(effectiveCategory, vehicle.drivetrain),
     [effectiveCategory, vehicle.drivetrain]
   );
+
+  const activeCustomTargetId = modelKind === 'scooter' ? vehicle.id : setup.parts.exhaust;
+  const activeCustomTargetLabel =
+    modelKind === 'scooter'
+      ? `${vehicle.brand} ${vehicle.model}`
+      : (getPartById(setup.parts.exhaust)?.name ?? setup.parts.exhaust);
+  const activeCustomMeta = useMemo(
+    () => customModels.find((m) => m.kind === modelKind && m.targetId === activeCustomTargetId) ?? null,
+    [customModels, modelKind, activeCustomTargetId]
+  );
+  const showOptikExtraTab = tuningGroup === 'fahrwerk_optik' && optikSubTab !== 'parts';
 
   if (viewMode === 'drive') return null;
 
@@ -434,9 +468,12 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         <button
                           key={cat.id}
                           type="button"
-                          onClick={() => setActiveCategory(cat.id)}
+                          onClick={() => {
+                            setOptikSubTab('parts');
+                            setActiveCategory(cat.id);
+                          }}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                            effectiveCategory === cat.id
+                            !showOptikExtraTab && effectiveCategory === cat.id
                               ? 'bg-white/14 text-white'
                               : 'text-slate-400 hover:text-white'
                           }`}
@@ -444,8 +481,231 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                           {cat.label}
                         </button>
                       ))}
+                      {tuningGroup === 'fahrwerk_optik' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setOptikSubTab('plate')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                              optikSubTab === 'plate'
+                                ? 'bg-white/14 text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Kennzeichen &amp; Schleifer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOptikSubTab('custom_models')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                              optikSubTab === 'custom_models'
+                                ? 'bg-white/14 text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            3D-Modelle (Netz)
+                          </button>
+                        </>
+                      )}
                     </div>
 
+                    {showOptikExtraTab && optikSubTab === 'plate' && (
+                      <div className="flex flex-col gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                ['off', 'Kein Schild'],
+                                ['normal', 'Normal'],
+                                ['schleifer', 'Kennzeichen-Schleifer'],
+                              ] as Array<[PlateStyle, string]>
+                            ).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => onUpdatePlate({ style: id })}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                                  plateConfig.style === id
+                                    ? 'bg-orange-500/20 border-orange-500 text-orange-300'
+                                    : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={4}
+                              value={plateConfig.textTop}
+                              onChange={(e) => onUpdatePlate({ textTop: e.target.value.toUpperCase().slice(0, 4) })}
+                              aria-label="Kennzeichen oben"
+                              placeholder="684"
+                              className="w-16 bg-white/[0.06] border border-white/[0.12] rounded-lg px-2 py-1 text-xs font-mono-num text-white text-center focus:outline-none focus:border-orange-500"
+                            />
+                            <input
+                              type="text"
+                              maxLength={4}
+                              value={plateConfig.textBottom}
+                              onChange={(e) => onUpdatePlate({ textBottom: e.target.value.toUpperCase().slice(0, 4) })}
+                              aria-label="Kennzeichen unten"
+                              placeholder="SLX"
+                              className="w-16 bg-white/[0.06] border border-white/[0.12] rounded-lg px-2 py-1 text-xs font-mono-num text-white text-center focus:outline-none focus:border-orange-500"
+                            />
+                            <div className="flex items-center gap-1 ml-1">
+                              {(
+                                [
+                                  ['blue', 'Blau', '#1d4ed8'],
+                                  ['green', 'Grün', '#15803d'],
+                                  ['black', 'Schwarz', '#18181b'],
+                                ] as const
+                              ).map(([cid, cname, hex]) => (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  onClick={() => onUpdatePlate({ yearColor: cid })}
+                                  aria-label={`Kennzeichenfarbe ${cname}`}
+                                  title={cname}
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1 ${
+                                    plateConfig.yearColor === cid
+                                      ? 'border-white text-white bg-white/10'
+                                      : 'border-white/10 text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  <span className="w-2.5 h-2.5 rounded-full border border-white/30" style={{ backgroundColor: hex }} />
+                                  {cname}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {plateConfig.style === 'schleifer'
+                              ? 'Kennzeichen-Schleifer sitzt schräg hochgeklappt am Heck und wirft bei hohen Wheelies Funken.'
+                              : plateConfig.style === 'off'
+                                ? 'Cleanes Heck ohne Versicherungskennzeichen.'
+                                : 'Klassisches Versicherungskennzeichen mit eigenem Text und Jahresfarbe.'}
+                          </div>
+                      </div>
+                    )}
+
+                    {showOptikExtraTab && optikSubTab === 'custom_models' && (
+                      <div className="flex flex-col gap-2 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelKind('scooter');
+                                setModelStatus(null);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                                modelKind === 'scooter'
+                                  ? 'bg-orange-500/20 border-orange-500 text-orange-300'
+                                  : 'bg-white/[0.04] border-white/[0.08] text-slate-300'
+                              }`}
+                            >
+                              Roller-Modell ({vehicle.model})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelKind('exhaust');
+                                setModelStatus(null);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                                modelKind === 'exhaust'
+                                  ? 'bg-orange-500/20 border-orange-500 text-orange-300'
+                                  : 'bg-white/[0.04] border-white/[0.08] text-slate-300'
+                              }`}
+                            >
+                              Auspuff-Modell ({getPartById(setup.parts.exhaust)?.brand ?? 'Aktiv'})
+                            </button>
+                          </div>
+
+                          {activeCustomMeta && (
+                            <div className="flex items-center gap-2 text-[11px] bg-emerald-500/12 border border-emerald-500/35 text-emerald-300 px-2.5 py-1 rounded-lg">
+                              <span className="truncate max-w-[180px]">Aktiv: {activeCustomMeta.sourceLabel}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void onDeleteCustomModel(modelKind, activeCustomTargetId);
+                                  setModelStatus({ ok: true, text: `${activeCustomTargetLabel} zurückgesetzt.` });
+                                }}
+                                className="text-rose-300 hover:text-rose-200 font-semibold"
+                              >
+                                Entfernen
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex-1 min-w-[220px] flex items-center gap-1.5">
+                            <input
+                              type="url"
+                              value={modelUrlInput}
+                              onChange={(e) => setModelUrlInput(e.target.value)}
+                              placeholder="https://.../modell.glb URL einfügen"
+                              aria-label="3D-Modell URL"
+                              className="flex-1 min-w-0 bg-white/[0.05] border border-white/[0.12] rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-orange-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={modelBusy || !modelUrlInput.trim()}
+                              onClick={async () => {
+                                setModelBusy(true);
+                                setModelStatus(null);
+                                const res = await onLoadCustomModelUrl(modelKind, activeCustomTargetId, modelUrlInput);
+                                setModelBusy(false);
+                                if (res.ok) {
+                                  setModelStatus({ ok: true, text: `3D-Modell für ${activeCustomTargetLabel} geladen!` });
+                                  setModelUrlInput('');
+                                } else {
+                                  setModelStatus({ ok: false, text: res.error ?? 'Fehler beim Laden.' });
+                                }
+                              }}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-45 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0"
+                            >
+                              <Globe className="w-3.5 h-3.5" />
+                              {modelBusy ? 'Lädt…' : 'Aus Netz laden'}
+                            </button>
+                          </div>
+
+                          <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.12] text-xs font-medium text-slate-200 cursor-pointer whitespace-nowrap shrink-0">
+                            <Upload className="w-3.5 h-3.5 text-orange-400" />
+                            <span>.glb Datei</span>
+                            <input
+                              type="file"
+                              accept=".glb,.gltf"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                setModelBusy(true);
+                                setModelStatus(null);
+                                const res = await onUploadCustomModelFile(modelKind, activeCustomTargetId, file);
+                                setModelBusy(false);
+                                setModelStatus(
+                                  res.ok
+                                    ? { ok: true, text: `${file.name} auf ${activeCustomTargetLabel} montiert!` }
+                                    : { ok: false, text: res.error ?? 'Ungültige .glb Datei.' }
+                                );
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        {modelStatus && (
+                          <div className={`text-[11px] ${modelStatus.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                            {modelStatus.text}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!showOptikExtraTab && (
+                      <>
                     {/* Inline unlock bar for locked tuning part */}
                     {pendingUnlock?.kind === 'part' && (
                       <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs">
@@ -646,11 +906,13 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                       </div>
                     )}
 
-                    {metrics.synergyPercent < 85 && (
+                    {!showOptikExtraTab && metrics.synergyPercent < 85 && (
                       <div className="flex items-center gap-1.5 text-[11px] text-amber-300 pt-1 border-t border-white/[0.06]">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{metrics.synergyNotes[0]}</span>
                       </div>
+                    )}
+                      </>
                     )}
                   </>
                 )}

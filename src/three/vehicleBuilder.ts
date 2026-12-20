@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { getPartById } from '../data/parts';
 import { getVehicleById } from '../data/vehicles';
-import { TuningSetup, VehicleSpec, XrayMode } from '../types/scooter';
+import { PlateConfig, TuningSetup, VehicleSpec, XrayMode } from '../types/scooter';
+import { fitExhaustModelToMount, fitScooterModelToChassis } from './customModelLoader';
 import { ProceduralTextureSet } from './proceduralTextures';
 
 export interface BuiltVehicleRig {
@@ -12,6 +13,7 @@ export interface BuiltVehicleRig {
   rearWheelSpin: THREE.Group;
   steeringPivot: THREE.Group;
   exhaustTipWorldLocal: THREE.Vector3;
+  plateTipLocal: THREE.Vector3 | null;
   fairingMaterials: THREE.MeshStandardMaterial[];
   crankSpin: THREE.Object3D | null;
   variatorSpin: THREE.Object3D | null;
@@ -328,14 +330,117 @@ function buildExhaust(
   return { group: g, tipLocal };
 }
 
+function buildLicensePlate(
+  plateConfig: PlateConfig,
+  isMoped: boolean,
+  rearWheelRadius: number,
+  seatHeight: number,
+  tailRise: number
+): { group: THREE.Group; scrapeTipLocal: THREE.Vector3 } {
+  const g = new THREE.Group();
+  const isSchleifer = plateConfig.style === 'schleifer';
+
+  const inkHex =
+    plateConfig.yearColor === 'green'
+      ? '#15803d'
+      : plateConfig.yearColor === 'black'
+        ? '#0f172a'
+        : '#1d4ed8';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 128, 160);
+
+  ctx.strokeStyle = inkHex;
+  ctx.lineWidth = 7;
+  ctx.strokeRect(5, 5, 118, 150);
+
+  ctx.fillStyle = inkHex;
+  ctx.font = 'bold 42px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText((plateConfig.textTop || '684').toUpperCase().slice(0, 4), 64, 56);
+  ctx.fillText((plateConfig.textBottom || 'SLX').toUpperCase().slice(0, 4), 64, 110);
+
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('GDV 26', 64, 138);
+
+  if (isSchleifer) {
+    // Authentic scraped/ground lower metal edge on Kennzeichen-Schleifer!
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(0, 136, 128, 24);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 14; i++) {
+      ctx.beginPath();
+      ctx.moveTo(6 + i * 9, 134);
+      ctx.lineTo(14 + i * 9, 160);
+      ctx.stroke();
+    }
+  }
+
+  const plateTex = new THREE.CanvasTexture(canvas);
+  plateTex.colorSpace = THREE.SRGBColorSpace;
+
+  const holderMat = new THREE.MeshStandardMaterial({
+    color: '#18181b',
+    metalness: 0.72,
+    roughness: 0.32,
+  });
+  const arm = new THREE.Mesh(
+    new THREE.BoxGeometry(isSchleifer ? 0.14 : 0.08, 0.016, 0.036),
+    holderMat
+  );
+  arm.position.set(isSchleifer ? 0.045 : 0.03, 0.055, 0);
+  arm.rotation.z = isSchleifer ? -0.35 : 0.25;
+  g.add(arm);
+
+  const backing = new THREE.Mesh(
+    new THREE.BoxGeometry(0.006, 0.142, 0.12),
+    holderMat
+  );
+  backing.castShadow = true;
+  g.add(backing);
+
+  const face = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.114, 0.136),
+    new THREE.MeshStandardMaterial({
+      map: plateTex,
+      roughness: isSchleifer ? 0.42 : 0.28,
+      metalness: isSchleifer ? 0.35 : 0.12,
+    })
+  );
+  face.rotation.y = -Math.PI / 2;
+  face.position.x = -0.004;
+  g.add(face);
+
+  if (isSchleifer) {
+    // Tilted backward/upward cleanly behind the tail so all digits show & wheelies scrape asphalt!
+    g.position.set(-0.355, isMoped ? seatHeight - 0.12 : rearWheelRadius + 0.135, 0);
+    g.rotation.z = 0.56;
+  } else {
+    g.position.set(-0.33, isMoped ? seatHeight - 0.08 + tailRise * 0.1 : rearWheelRadius + 0.25, 0);
+    g.rotation.z = -0.34;
+  }
+
+  const scrapeTipLocal = new THREE.Vector3(g.position.x - 0.06, g.position.y - 0.065, 0);
+  return { group: g, scrapeTipLocal };
+}
+
 /**
  * Main modular vehicle builder — sculpted curved bodywork, fully connected steering column,
- * mirrors, brake levers, recessed dual headlights, distinct silhouettes for all 20 models.
+ * mirrors, brake levers, recessed dual headlights, Kennzeichen + Schleifer, and GLB overrides.
  */
 export function buildVehicleRig(
   setup: TuningSetup,
   textures: ProceduralTextureSet,
-  xrayMode: XrayMode
+  xrayMode: XrayMode,
+  plateConfig?: PlateConfig,
+  customScooterModel?: THREE.Group | null,
+  customExhaustModel?: THREE.Group | null
 ): BuiltVehicleRig {
   const vehicle: VehicleSpec = getVehicleById(setup.vehicleId);
   const c = vehicle.chassis;
@@ -1049,9 +1154,17 @@ export function buildVehicleRig(
       pitchPivot.add(seam);
     }
 
-    // Rear license-plate mudguard fender
-    const rearMudguard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.15), darkPlasticMat);
-    rearMudguard.position.set(-0.24, c.rearWheelRadius + 0.26, 0);
+    // Rear license-plate mudguard fender (cropped short when running Schleifer or no plate)
+    const shortTail = plateConfig?.style === 'schleifer' || plateConfig?.style === 'off';
+    const rearMudguard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, shortTail ? 0.13 : 0.21, 0.145),
+      darkPlasticMat
+    );
+    rearMudguard.position.set(
+      shortTail ? -0.22 : -0.24,
+      c.rearWheelRadius + (shortTail ? 0.34 : 0.28),
+      0
+    );
     rearMudguard.rotation.z = -0.35;
     pitchPivot.add(rearMudguard);
 
@@ -1204,26 +1317,80 @@ export function buildVehicleRig(
   const exhMountStart = isMoped
     ? new THREE.Vector3(wb * 0.44 + 0.1, c.rearWheelRadius + 0.26, 0.06)
     : new THREE.Vector3(0.42, c.rearWheelRadius + 0.02, 0.055);
-  const { group: exhaustGroup, tipLocal } = buildExhaust(
-    exh?.visual.exhaustShape ?? 'stock_box',
-    exh?.visual.color ?? '#27272a',
-    exh?.visual.silencerColor ?? '#3f3f46',
-    exh?.visual.metalness ?? 0.65,
-    exh?.visual.roughness ?? 0.4,
-    isMoped,
-    textures.carbonMap,
-    exh?.visual.finish === 'carbon',
-    exhMountStart,
-    c.rearWheelRadius
-  );
+  let exhaustGroup: THREE.Group;
+  let tipLocal: THREE.Vector3;
+  if (customExhaustModel) {
+    const fittedExh = fitExhaustModelToMount(customExhaustModel, c.rearWheelRadius, isMoped);
+    exhaustGroup = fittedExh.group;
+    tipLocal = fittedExh.tipLocal;
+  } else {
+    const builtExh = buildExhaust(
+      exh?.visual.exhaustShape ?? 'stock_box',
+      exh?.visual.color ?? '#27272a',
+      exh?.visual.silencerColor ?? '#3f3f46',
+      exh?.visual.metalness ?? 0.65,
+      exh?.visual.roughness ?? 0.4,
+      isMoped,
+      textures.carbonMap,
+      exh?.visual.finish === 'carbon',
+      exhMountStart,
+      c.rearWheelRadius
+    );
+    exhaustGroup = builtExh.group;
+    tipLocal = builtExh.tipLocal;
+  }
   pitchPivot.add(exhaustGroup);
+
+  // ---------------- CUSTOM SCOOTER GLB OVERLAY ----------------
+  if (customScooterModel) {
+    // Hide procedural body meshes while keeping wheelie/steering pivots & mounted plate/exhaust active
+    const toHide: THREE.Object3D[] = [];
+    pitchPivot.children.forEach((child) => {
+      if (child !== exhaustGroup && child !== steeringPivot) {
+        toHide.push(child);
+      }
+    });
+    toHide.forEach((cObj) => {
+      cObj.visible = false;
+    });
+    steeringPivot.visible = false;
+    const fittedScooter = fitScooterModelToChassis(customScooterModel, wb);
+    pitchPivot.add(fittedScooter);
+  }
+
+  // ---------------- KENNZEICHEN & KENNZEICHEN-SCHLEIFER ----------------
+  let plateTipLocal: THREE.Vector3 | null = null;
+  if (plateConfig && plateConfig.style !== 'off') {
+    const builtPlate = buildLicensePlate(
+      plateConfig,
+      isMoped,
+      c.rearWheelRadius,
+      sH,
+      c.tailRise
+    );
+    pitchPivot.add(builtPlate.group);
+    if (plateConfig.style === 'schleifer') {
+      plateTipLocal = builtPlate.scrapeTipLocal;
+    }
+  }
 
   const dispose = () => {
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
-        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-        else obj.material.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => {
+            if (m.map && m.map !== textures.carbonMap && m.map !== textures.concreteMap) {
+              m.map.dispose();
+            }
+            m.dispose();
+          });
+        } else {
+          if (obj.material.map && obj.material.map !== textures.carbonMap && obj.material.map !== textures.concreteMap) {
+            obj.material.map.dispose();
+          }
+          obj.material.dispose();
+        }
       }
     });
   };
@@ -1235,6 +1402,7 @@ export function buildVehicleRig(
     rearWheelSpin,
     steeringPivot,
     exhaustTipWorldLocal: tipLocal,
+    plateTipLocal,
     fairingMaterials,
     crankSpin,
     variatorSpin,

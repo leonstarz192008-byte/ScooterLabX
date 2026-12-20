@@ -2,25 +2,35 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { CameraPreset, SimState, TuningSetup, ViewMode, XrayMode } from '../types/scooter';
+import {
+  CameraPreset,
+  DriveMode,
+  PlateConfig,
+  SimState,
+  TuningSetup,
+  ViewMode,
+  XrayMode,
+} from '../types/scooter';
+import { loadCustomModel, makeModelSlotKey } from '../storage/customModelStore';
+import { createCityChaseEnvironment } from './chaseWorld';
+import { parseGlbFromBytes } from './customModelLoader';
 import { createProceduralTextures, ProceduralTextureSet } from './proceduralTextures';
 import { buildVehicleRig, BuiltVehicleRig } from './vehicleBuilder';
 
 interface ScooterViewportProps {
   setup: TuningSetup;
   viewMode: ViewMode;
+  driveMode: DriveMode;
   xrayMode: XrayMode;
   cameraPreset: CameraPreset;
+  plateConfig: PlateConfig;
+  customModelsVersion: number;
   simStateRef: React.MutableRefObject<SimState>;
   dynoActive: boolean;
   dynoActiveRef: React.MutableRefObject<boolean>;
   dynoRpmRef: React.MutableRefObject<number>;
   dynoSpeedMsRef: React.MutableRefObject<number>;
 }
-
-// Reusable math objects outside render loop (zero GC churn)
-const _vecA = new THREE.Vector3();
-const _vecB = new THREE.Vector3();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -39,8 +49,11 @@ function detectSoftwareWebGL(): boolean {
 export const ScooterViewport: React.FC<ScooterViewportProps> = ({
   setup,
   viewMode,
+  driveMode,
   xrayMode,
   cameraPreset,
+  plateConfig,
+  customModelsVersion,
   simStateRef,
   dynoActive,
   dynoActiveRef,
@@ -52,16 +65,24 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
   // Refs so Three.js scene mounts ONCE and never resets on React state changes
   const setupRef = useRef(setup);
   const viewModeRef = useRef(viewMode);
+  const driveModeRef = useRef(driveMode);
   const xrayModeRef = useRef(xrayMode);
   const cameraPresetRef = useRef(cameraPreset);
+  const plateConfigRef = useRef(plateConfig);
+  const loadedModelsRef = useRef<{ scooter: THREE.Group | null; exhaust: THREE.Group | null }>({
+    scooter: null,
+    exhaust: null,
+  });
   const rebuildVehicleRef = useRef<(() => void) | null>(null);
   const triggerCameraPresetRef = useRef<((preset: CameraPreset) => void) | null>(null);
   const requestRenderRef = useRef<(() => void) | null>(null);
 
   setupRef.current = setup;
   viewModeRef.current = viewMode;
+  driveModeRef.current = driveMode;
   xrayModeRef.current = xrayMode;
   cameraPresetRef.current = cameraPreset;
+  plateConfigRef.current = plateConfig;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -345,6 +366,11 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     trackGroup.visible = false;
     scene.add(trackGroup);
 
+    // ================= ENVIRONMENT 4: 3D CITY FREE-ROAM ARENA =================
+    const cityEnv = createCityChaseEnvironment(textures);
+    cityEnv.group.visible = false;
+    scene.add(cityEnv.group);
+
     // Contact shadow plane directly under hero vehicle
     const shadowDisc = new THREE.Mesh(
       new THREE.PlaneGeometry(2.3, 1.05),
@@ -383,14 +409,49 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     scene.add(smokeGroup);
     let smokeSpawnTimer = 0;
 
+    // Metal scrape sparks for Kennzeichen-Schleifer during steep wheelies
+    const sparkCount = 22;
+    const sparkGeo = new THREE.BoxGeometry(0.06, 0.018, 0.018);
+    const sparkPool: Array<{ mesh: THREE.Mesh; life: number; vx: number; vy: number; vz: number }> = [];
+    const sparkGroup = new THREE.Group();
+    for (let i = 0; i < sparkCount; i++) {
+      const m = new THREE.Mesh(
+        sparkGeo,
+        new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? '#fde047' : '#fb923c',
+          transparent: true,
+          opacity: 0,
+        })
+      );
+      m.visible = false;
+      sparkGroup.add(m);
+      sparkPool.push({ mesh: m, life: 0, vx: 0, vy: 0, vz: 0 });
+    }
+    scene.add(sparkGroup);
+    let sparkSpawnTimer = 0;
+
     // Build initial hero vehicle
-    let vehicleRig: BuiltVehicleRig = buildVehicleRig(setupRef.current, textures, xrayModeRef.current);
+    let vehicleRig: BuiltVehicleRig = buildVehicleRig(
+      setupRef.current,
+      textures,
+      xrayModeRef.current,
+      plateConfigRef.current,
+      loadedModelsRef.current.scooter,
+      loadedModelsRef.current.exhaust
+    );
     scene.add(vehicleRig.root);
 
     const rebuildVehicle = () => {
       scene.remove(vehicleRig.root);
       vehicleRig.dispose();
-      vehicleRig = buildVehicleRig(setupRef.current, textures, xrayModeRef.current);
+      vehicleRig = buildVehicleRig(
+        setupRef.current,
+        textures,
+        xrayModeRef.current,
+        plateConfigRef.current,
+        loadedModelsRef.current.scooter,
+        loadedModelsRef.current.exhaust
+      );
       scene.add(vehicleRig.root);
       requestRender();
     };
@@ -458,50 +519,82 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
+      let polls = 0;
       const poll = () => {
         if (disposed) {
           if (sync) gl.deleteSync(sync);
           return;
         }
+        polls += 1;
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+        if (state === gl.UNSIGNALED && polls < 8) {
+          frameId = window.setTimeout(poll, 8);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          frameId = window.setTimeout(cb, 45);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      frameId = window.setTimeout(poll, 8);
     }
 
     let wasDrive = false;
+    let prevDriveMode: DriveMode = driveModeRef.current;
     let prevDriveLateralM = 0;
+    let userOrbitingChaseUntil = 0;
+
+    controls.addEventListener('start', () => {
+      if (viewModeRef.current === 'drive' && driveModeRef.current === 'chase') {
+        userOrbitingChaseUntil = performance.now() + 2600;
+      }
+    });
+
+    const _tipWorld = new THREE.Vector3();
+    const _scrapeWorld = new THREE.Vector3();
 
     function updateScene(dt: number) {
       const mode = viewModeRef.current;
+      const dMode = driveModeRef.current;
       const sim = simStateRef.current;
       const isDrive = mode === 'drive';
+      const isChaseDrive = isDrive && dMode === 'chase';
       const isDyno = mode === 'dyno';
 
       garageGroup.visible = mode === 'garage' || mode === 'tuning';
       dynoGroup.visible = isDyno;
-      trackGroup.visible = isDrive;
+      trackGroup.visible = isDrive && !isChaseDrive;
+      cityEnv.group.visible = isChaseDrive;
       controls.enabled = true;
 
       if (isDrive) {
         scene.background = new THREE.Color('#131b26');
-        scene.fog = new THREE.Fog('#131b26', 24, 120);
-        controls.maxDistance = 9.5;
+        scene.fog = new THREE.Fog('#131b26', isChaseDrive ? 32 : 24, isChaseDrive ? 155 : 120);
+        controls.maxDistance = isChaseDrive ? 13 : 9.5;
         controls.minDistance = 1.15;
-        if (!wasDrive) {
+        if (!wasDrive || prevDriveMode !== dMode) {
           wasDrive = true;
+          prevDriveMode = dMode;
           prevDriveLateralM = sim.lateralM;
           const isPortrait = camera.aspect < 0.85;
-          const backDist = isPortrait ? 4.5 : 3.35;
-          const sideOffset = isPortrait ? 0.3 : 0.72;
-          controls.target.set(0.85, 0.52, sim.lateralM);
-          camera.position.set(-backDist, isPortrait ? 1.62 : 1.48, sim.lateralM + sideOffset);
-          camera.fov = 44;
+          if (isChaseDrive) {
+            const back = isPortrait ? 5.2 : 4.2;
+            const fwd = new THREE.Vector3(Math.cos(sim.worldHeadingRad), 0, -Math.sin(sim.worldHeadingRad));
+            controls.target.set(
+              sim.worldX + fwd.x * 1.4,
+              0.68,
+              sim.worldZ + fwd.z * 1.4
+            );
+            camera.position.set(
+              sim.worldX - fwd.x * back,
+              isPortrait ? 2.15 : 1.78,
+              sim.worldZ - fwd.z * back
+            );
+          } else {
+            const backDist = isPortrait ? 4.5 : 3.35;
+            const sideOffset = isPortrait ? 0.3 : 0.72;
+            controls.target.set(0.85, 0.52, sim.lateralM);
+            camera.position.set(-backDist, isPortrait ? 1.62 : 1.48, sim.lateralM + sideOffset);
+          }
+          camera.fov = isChaseDrive ? 48 : 44;
           camera.updateProjectionMatrix();
           controls.update();
           camTransitionActive = false;
@@ -530,7 +623,54 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         }
       }
 
-      if (isDrive) {
+      if (isChaseDrive) {
+        vehicleRig.root.position.set(sim.worldX, sim.crashRollRad * 0.14, sim.worldZ);
+        vehicleRig.root.rotation.y = sim.worldHeadingRad;
+        vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad);
+        vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+        vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
+        vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
+        vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+        const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
+        if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
+        if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
+        if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
+
+        shadowDisc.position.set(
+          sim.worldX + Math.cos(sim.worldHeadingRad) * 0.62,
+          0.008,
+          sim.worldZ - Math.sin(sim.worldHeadingRad) * 0.62
+        );
+        shadowDisc.rotation.z = sim.worldHeadingRad;
+        shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
+
+        const speedKmh = sim.speedMs * 3.6;
+        const targetFov = 48 + Math.min(18, speedKmh * 0.11);
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
+        camera.updateProjectionMatrix();
+
+        // Smooth behind-the-bike chase camera unless user is dragging camera freely
+        if (performance.now() > userOrbitingChaseUntil) {
+          const isPortrait = camera.aspect < 0.85;
+          const followDist = isPortrait ? 5.2 : 4.25;
+          const followH = isPortrait ? 2.15 : 1.76;
+          const fwdX = Math.cos(sim.worldHeadingRad);
+          const fwdZ = -Math.sin(sim.worldHeadingRad);
+          const desiredCamX = sim.worldX - fwdX * followDist;
+          const desiredCamZ = sim.worldZ - fwdZ * followDist;
+          const camFollowK = 1 - Math.exp(-6.5 * dt);
+          camera.position.x += (desiredCamX - camera.position.x) * camFollowK;
+          camera.position.y += (followH - camera.position.y) * camFollowK;
+          camera.position.z += (desiredCamZ - camera.position.z) * camFollowK;
+          controls.target.set(
+            sim.worldX + fwdX * 1.4,
+            0.68 + sim.wheelieAngleRad * 0.22,
+            sim.worldZ + fwdZ * 1.4
+          );
+        }
+        controls.update();
+      } else if (isDrive) {
         // Dynamic road texture scrolling tied directly to exact vehicle distance!
         textures.asphaltMap.offset.y = -(sim.distanceM * 0.14);
         textures.asphaltBump.offset.y = -(sim.distanceM * 0.14);
@@ -539,8 +679,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         // Lateral steering & wheelie pitch directly around rear tire contact patch!
         vehicleRig.root.position.set(0, sim.crashRollRad * 0.14, sim.lateralM);
         vehicleRig.root.rotation.y = sim.headingRad * 0.45;
-        vehicleRig.root.rotation.x = sim.crashRollRad;
+        vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad * 0.5);
         vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+        vehicleRig.steeringPivot.rotation.y = 0;
         vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
         vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
 
@@ -551,6 +692,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
 
         shadowDisc.position.set(0.62, 0.008, sim.lateralM);
+        shadowDisc.rotation.z = 0;
         shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
 
         // Subtle speed FOV sensation without hijacking the user's free camera angle
@@ -575,7 +717,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         vehicleRig.root.rotation.y = 0;
         vehicleRig.root.rotation.x = 0;
         vehicleRig.pitchPivot.rotation.z = 0;
+        vehicleRig.steeringPivot.rotation.y = 0;
         shadowDisc.position.set(0.62, 0.008, 0);
+        shadowDisc.rotation.z = 0;
         shadowDisc.scale.set(1, 1, 1);
 
         const dynoSpeed = dynoActiveRef.current ? dynoSpeedMsRef.current : 0;
@@ -600,9 +744,11 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         vehicleRig.root.rotation.y = 0;
         vehicleRig.root.rotation.x = 0;
         vehicleRig.pitchPivot.rotation.z = 0;
+        vehicleRig.steeringPivot.rotation.y = 0;
         vehicleRig.frontWheelSpin.rotation.z = 0;
         vehicleRig.rearWheelSpin.rotation.z = 0;
         shadowDisc.position.set(0.62, 0.008, 0);
+        shadowDisc.rotation.z = 0;
         shadowDisc.scale.set(1, 1, 1);
 
         if (camera.fov !== 40) {
@@ -620,17 +766,15 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         smokeSpawnTimer = 0;
         const slot = smokePool.find((p) => p.life <= 0);
         if (slot) {
-          const tip = vehicleRig.exhaustTipWorldLocal;
-          slot.mesh.position.set(
-            tip.x,
-            tip.y + Math.sin(vehicleRig.pitchPivot.rotation.z) * 0.1,
-            tip.z + vehicleRig.root.position.z
-          );
+          _tipWorld.copy(vehicleRig.exhaustTipWorldLocal);
+          vehicleRig.pitchPivot.localToWorld(_tipWorld);
+          slot.mesh.position.copy(_tipWorld);
           slot.mesh.scale.setScalar(0.55 + activeThrottle * 0.45);
           slot.life = 0.75;
-          slot.vx = isDrive ? -2.2 - sim.speedMs * 0.15 : -1.2;
+          const h = isChaseDrive ? sim.worldHeadingRad : 0;
+          slot.vx = -Math.cos(h) * (isDrive ? 2.2 + sim.speedMs * 0.14 : 1.2);
           slot.vy = 0.4 + activeThrottle * 0.3;
-          slot.vz = (Math.random() - 0.5) * 0.25;
+          slot.vz = Math.sin(h) * (isDrive ? 2.2 + sim.speedMs * 0.14 : 0) + (Math.random() - 0.5) * 0.25;
           slot.mesh.visible = true;
         }
       }
@@ -645,6 +789,44 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           const mat = p.mesh.material as THREE.MeshBasicMaterial;
           mat.opacity = Math.max(0, p.life * 0.26);
           if (p.life <= 0) p.mesh.visible = false;
+        }
+      }
+
+      // Kennzeichen-Schleifer wheelie grind sparks when rear plate grazes road
+      sparkSpawnTimer += dt;
+      const scraping =
+        isDrive &&
+        !sim.crashed &&
+        vehicleRig.plateTipLocal !== null &&
+        sim.wheelieAngleRad >= 0.42 &&
+        sim.speedMs > 2.5;
+      if (scraping && sparkSpawnTimer >= 0.032) {
+        sparkSpawnTimer = 0;
+        const slot = sparkPool.find((sp) => sp.life <= 0);
+        if (slot && vehicleRig.plateTipLocal) {
+          _scrapeWorld.copy(vehicleRig.plateTipLocal);
+          vehicleRig.pitchPivot.localToWorld(_scrapeWorld);
+          slot.mesh.position.set(_scrapeWorld.x, Math.max(0.03, _scrapeWorld.y), _scrapeWorld.z);
+          slot.life = 0.36;
+          const h = isChaseDrive ? sim.worldHeadingRad : 0;
+          const backSpeed = 3.5 + sim.speedMs * 0.35;
+          slot.vx = -Math.cos(h) * backSpeed + (Math.random() - 0.5) * 1.5;
+          slot.vy = 1.4 + Math.random() * 1.6;
+          slot.vz = Math.sin(h) * backSpeed + (Math.random() - 0.5) * 1.5;
+          slot.mesh.visible = true;
+        }
+      }
+      for (const sp of sparkPool) {
+        if (sp.life > 0) {
+          sp.life -= dt;
+          sp.vy -= 9.8 * dt;
+          sp.mesh.position.x += sp.vx * dt;
+          sp.mesh.position.y = Math.max(0.015, sp.mesh.position.y + sp.vy * dt);
+          sp.mesh.position.z += sp.vz * dt;
+          sp.mesh.rotation.y += dt * 12;
+          const mat = sp.mesh.material as THREE.MeshBasicMaterial;
+          mat.opacity = Math.max(0, sp.life * 2.8);
+          if (sp.life <= 0) sp.mesh.visible = false;
         }
       }
     }
@@ -693,6 +875,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       controls.dispose();
       vehicleRig.dispose();
+      cityEnv.dispose();
       textures.dispose();
       envTex.dispose();
       renderer.dispose();
@@ -702,10 +885,32 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     };
   }, []);
 
-  // Rebuild 3D vehicle whenever setup or X-Ray mode changes (without tearing down WebGL!)
+  // Load any saved custom 3D GLB scooter/exhaust models whenever selection or version changes
+  useEffect(() => {
+    let cancelled = false;
+    const loadModels = async () => {
+      const [scooterStored, exhaustStored] = await Promise.all([
+        loadCustomModel(makeModelSlotKey('scooter', setup.vehicleId)),
+        loadCustomModel(makeModelSlotKey('exhaust', setup.parts.exhaust)),
+      ]);
+      const [scooterGroup, exhaustGroup] = await Promise.all([
+        scooterStored ? parseGlbFromBytes(scooterStored.bytes).catch(() => null) : Promise.resolve(null),
+        exhaustStored ? parseGlbFromBytes(exhaustStored.bytes).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      loadedModelsRef.current = { scooter: scooterGroup, exhaust: exhaustGroup };
+      rebuildVehicleRef.current?.();
+    };
+    void loadModels();
+    return () => {
+      cancelled = true;
+    };
+  }, [setup.vehicleId, setup.parts.exhaust, customModelsVersion]);
+
+  // Rebuild 3D vehicle whenever setup, plateConfig, or X-Ray mode changes (without tearing down WebGL!)
   useEffect(() => {
     rebuildVehicleRef.current?.();
-  }, [setup, xrayMode]);
+  }, [setup, xrayMode, plateConfig]);
 
   // Smooth camera transition when switching view mode or camera preset
   useEffect(() => {
@@ -715,7 +920,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       triggerCameraPresetRef.current?.(cameraPreset);
     }
     requestRenderRef.current?.();
-  }, [viewMode, cameraPreset, dynoActive]);
+  }, [viewMode, driveMode, cameraPreset, dynoActive]);
 
   return (
     <div

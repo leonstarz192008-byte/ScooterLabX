@@ -79,8 +79,9 @@ test('evaluatePreviewEnvelope sweeps smoothly from idle to peak RPM and chops th
   assert.equal(end.throttle, 0);
 });
 
-test('Clean direct-video exhausts (Yasuni R, Yasuni C21, 2Fast) bundle real MP3 loop and preview clips on disk', () => {
+test('Clean direct-video exhausts (Stage6 Pro Replica, Yasuni R, Yasuni C21, 2Fast) bundle real MP3 loop and preview clips on disk', () => {
   const expectedIds = [
+    'ex-stage6-pro',
     'ex-yasuni-r',
     'ex-yasuni-c21',
     'ex-roost-2fast',
@@ -99,7 +100,7 @@ test('Clean direct-video exhausts (Yasuni R, Yasuni C21, 2Fast) bundle real MP3 
   }
 });
 
-test('computeSamplePlaybackRate and computeSampleDynamics deliver unmistakable idle-to-WOT aggressiveness', () => {
+test('computeSamplePlaybackRate and computeSampleDynamics deliver unmistakable idle-to-WOT aggressiveness without high-pitch screech', () => {
   const idleRate = computeSamplePlaybackRate(0, 0, 0.96);
   const cruiseRate = computeSamplePlaybackRate(0.5, 0.5, 0.96);
   const topRate = computeSamplePlaybackRate(1, 1, 0.96);
@@ -107,6 +108,10 @@ test('computeSamplePlaybackRate and computeSampleDynamics deliver unmistakable i
   assert.ok(idleRate >= 0.88 && idleRate <= 0.96, `Expected 1:1 calm idle rate, got ${idleRate}`);
   assert.ok(cruiseRate > idleRate && topRate > cruiseRate);
   assert.ok(topRate <= 2.45);
+
+  const stage6Top = computeSampleDynamics(1, 1, 1, 0.9, 1.62, 6200);
+  assert.ok(stage6Top.playbackRate <= 1.62);
+  assert.ok(stage6Top.lowpassHz <= 6200);
 
   const idleDyn = computeSampleDynamics(0, 0, 0, 0.96);
   const halfDyn = computeSampleDynamics(0.45, 0.5, 0.4, 0.96);

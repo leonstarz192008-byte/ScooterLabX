@@ -272,9 +272,20 @@ export interface BundledExhaustAudioEntry {
   loopUrl: string;
   previewUrl: string;
   displayName: string;
+  idleRateAnchor?: number;
+  maxRate?: number;
+  lowpassCapHz?: number;
 }
 
 export const BUNDLED_EXHAUST_AUDIO: Record<string, BundledExhaustAudioEntry> = {
+  'ex-stage6-pro': {
+    loopUrl: '/audio/exhausts/ex-stage6-pro-loop.mp3',
+    previewUrl: '/audio/exhausts/ex-stage6-pro-preview.mp3',
+    displayName: 'Original-Video (Stage6 Pro Replica HQ)',
+    idleRateAnchor: 0.9,
+    maxRate: 1.62,
+    lowpassCapHz: 6200,
+  },
   'ex-yasuni-r': {
     loopUrl: '/audio/exhausts/ex-yasuni-r-loop.mp3',
     previewUrl: '/audio/exhausts/ex-yasuni-r-preview.mp3',
@@ -305,32 +316,38 @@ export interface SampleDynamics {
 export function computeSamplePlaybackRate(
   rpmNorm: number,
   throttle: number,
-  idleRateAnchor = 0.96
+  idleRateAnchor = 0.96,
+  maxRate = 2.45
 ): number {
   const norm = Math.max(0, Math.min(1, rpmNorm));
   const thr = Math.max(0, Math.min(1, throttle));
   const anchor = Math.max(0.72, Math.min(1.08, idleRateAnchor));
-  return Math.max(0.68, Math.min(2.45, anchor * (0.94 + norm * 1.14 + thr * 0.24)));
+  const cap = Math.max(anchor + 0.2, Math.min(2.45, maxRate));
+  const span = cap <= 1.75 ? norm * 0.64 + thr * 0.14 : norm * 1.14 + thr * 0.24;
+  return Math.max(0.68, Math.min(cap, anchor * (0.94 + span)));
 }
 
 export function computeSampleDynamics(
   rpmNorm: number,
   throttle: number,
   load: number,
-  idleRateAnchor = 0.96
+  idleRateAnchor = 0.96,
+  maxRate = 2.45,
+  lowpassCapHz = 14000
 ): SampleDynamics {
   const norm = Math.max(0, Math.min(1, rpmNorm));
   const thr = Math.max(0, Math.min(1, throttle));
   const ld = Math.max(0, Math.min(1, load));
+  const warmTone = lowpassCapHz < 8000;
   return {
-    playbackRate: computeSamplePlaybackRate(norm, thr, idleRateAnchor),
+    playbackRate: computeSamplePlaybackRate(norm, thr, idleRateAnchor, maxRate),
     // Calm round tone at idle -> aggressive harmonic saturation at full throttle
     driveGain: 0.78 + thr * 1.55 + ld * 0.25,
-    barkFreqHz: 1260 + norm * 1180 + thr * 340,
+    barkFreqHz: (warmTone ? 880 : 1260) + norm * (warmTone ? 720 : 1180) + thr * 280,
     barkGainDb: thr * 7.8 + ld * 1.6,
-    lowpassHz: Math.min(14000, 2150 + norm * 6600 + thr * 5100),
+    lowpassHz: Math.min(lowpassCapHz, 2150 + norm * 6600 + thr * 5100),
     engineLevel: Math.min(0.96, 0.36 + thr * 0.38 + norm * 0.16 + ld * 0.06),
-    intakeNoiseLevel: 0.012 + thr * 0.11 + ld * 0.04,
+    intakeNoiseLevel: 0.012 + thr * (warmTone ? 0.075 : 0.11) + ld * 0.03,
   };
 }
 
@@ -356,7 +373,10 @@ export class TwoStrokeSoundEngine {
   // Custom user-uploaded real exhaust sample loop per exhaustId (takes precedence over bundled video audio)
   private customBuffers = new Map<string, { buffer: AudioBuffer; fileName: string; idleRateAnchor: number }>();
   // Bundled real exhaust audio extracted 1:1 from reference videos
-  private bundledLoopBuffers = new Map<string, { buffer: AudioBuffer; idleRateAnchor: number }>();
+  private bundledLoopBuffers = new Map<
+    string,
+    { buffer: AudioBuffer; idleRateAnchor: number; maxRate: number; lowpassCapHz: number }
+  >();
   private bundledPreviewBuffers = new Map<string, AudioBuffer>();
   private bundledLoading = new Map<string, Promise<void>>();
   private sampleSource: AudioBufferSourceNode | null = null;
@@ -370,6 +390,8 @@ export class TwoStrokeSoundEngine {
   private activeSampleExhaustId: string | null = null;
   private activeSampleBuffer: AudioBuffer | null = null;
   private activeSampleIdleAnchor = 0.96;
+  private activeSampleMaxRate = 2.45;
+  private activeSampleLowpassCap = 14000;
   private lastParams: EngineSoundParams | null = null;
 
   private enabled = false;
@@ -536,7 +558,7 @@ export class TwoStrokeSoundEngine {
 
   private getSampleEntryForExhaust(
     exhaustId: string
-  ): { buffer: AudioBuffer; idleRateAnchor: number } | null {
+  ): { buffer: AudioBuffer; idleRateAnchor: number; maxRate?: number; lowpassCapHz?: number } | null {
     const custom = this.customBuffers.get(exhaustId);
     if (custom) return custom;
     return this.bundledLoopBuffers.get(exhaustId) ?? null;
@@ -570,6 +592,8 @@ export class TwoStrokeSoundEngine {
       this.activeSampleExhaustId = this.activeExhaustId;
       this.activeSampleBuffer = sampleEntry.buffer;
       this.activeSampleIdleAnchor = sampleEntry.idleRateAnchor;
+      this.activeSampleMaxRate = sampleEntry.maxRate ?? 2.45;
+      this.activeSampleLowpassCap = sampleEntry.lowpassCapHz ?? 14000;
     }
 
     this.synthGain.gain.setTargetAtTime(0.0001, now, 0.025);
@@ -815,8 +839,12 @@ export class TwoStrokeSoundEngine {
           const decodedLoop = await this.fetchAndDecode(entry.loopUrl);
           if (decodedLoop && this.ctx) {
             const looped = buildSeamlessLoopBuffer(this.ctx, decodedLoop);
-            // Reference video idle loops are already cut at ~idle speed (~0.96x)
-            this.bundledLoopBuffers.set(exhaustId, { buffer: looped, idleRateAnchor: 0.96 });
+            this.bundledLoopBuffers.set(exhaustId, {
+              buffer: looped,
+              idleRateAnchor: entry.idleRateAnchor ?? 0.96,
+              maxRate: entry.maxRate ?? 2.45,
+              lowpassCapHz: entry.lowpassCapHz ?? 14000,
+            });
             if (this.activeExhaustId === exhaustId) {
               this.syncSamplePlaybackNode();
               this.emit();
@@ -1246,7 +1274,9 @@ export class TwoStrokeSoundEngine {
         rpmNorm,
         p.throttle,
         p.load,
-        this.activeSampleIdleAnchor
+        this.activeSampleIdleAnchor,
+        this.activeSampleMaxRate,
+        this.activeSampleLowpassCap
       );
       this.sampleSource.playbackRate.setTargetAtTime(dyn.playbackRate, now, 0.022);
       this.sampleDriveGain.gain.setTargetAtTime(dyn.driveGain, now, 0.025);
