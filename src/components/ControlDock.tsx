@@ -8,6 +8,8 @@ import {
   Check,
   AlertTriangle,
   Lock,
+  Play,
+  Volume2,
 } from 'lucide-react';
 import { formatEur, getPartPrice, getVehiclePrice } from '../data/economy';
 import {
@@ -56,6 +58,8 @@ interface ControlDockProps {
   unlockedParts: string[];
   onUnlockVehicle: (vehicleId: string, price: number) => boolean;
   onUnlockPart: (partId: string, price: number) => boolean;
+  previewingExhaustId?: string | null;
+  onPreviewExhaust?: (exhaustId: string) => void;
 }
 
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
@@ -98,6 +102,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   unlockedParts,
   onUnlockVehicle,
   onUnlockPart,
+  previewingExhaustId,
+  onPreviewExhaust,
 }) => {
   const [brandFilter, setBrandFilter] = useState<string>('Alle');
   const [tuningGroup, setTuningGroup] = useState<'motor' | 'auspuff_ansaug' | 'antrieb' | 'fahrwerk_optik' | 'setups'>('motor');
@@ -484,34 +490,28 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         const active = setup.parts[effectiveCategory] === part.id;
                         const price = getPartPrice(part.id);
                         const owned = price === 0 || unlockedParts.includes(part.id);
-                        return (
-                          <button
-                            key={part.id}
-                            type="button"
-                            onClick={() => {
-                              if (owned) {
-                                setPendingUnlock(null);
-                                setUnlockError(null);
-                                onSelectPart(effectiveCategory, part.id);
-                              } else {
-                                setUnlockError(cash < price ? 'Zu wenig €' : null);
-                                setPendingUnlock({
-                                  kind: 'part',
-                                  id: part.id,
-                                  category: effectiveCategory,
-                                  label: part.name,
-                                  price,
-                                });
-                              }
-                            }}
-                            className={`shrink-0 text-left w-[178px] px-3 py-2 rounded-xl border transition-colors ${
-                              active
-                                ? 'bg-orange-500/14 border-orange-500/65'
-                                : owned
-                                  ? 'bg-white/[0.03] border-white/[0.06] hover:bg-white/[0.06]'
-                                  : 'bg-white/[0.02] border-white/[0.05] opacity-85 hover:opacity-100'
-                            }`}
-                          >
+                        const isExhaust = effectiveCategory === 'exhaust';
+                        const isPreviewing = isExhaust && previewingExhaustId === part.id;
+
+                        const handlePartCardSelect = () => {
+                          if (owned) {
+                            setPendingUnlock(null);
+                            setUnlockError(null);
+                            onSelectPart(effectiveCategory, part.id);
+                          } else {
+                            setUnlockError(cash < price ? 'Zu wenig €' : null);
+                            setPendingUnlock({
+                              kind: 'part',
+                              id: part.id,
+                              category: effectiveCategory,
+                              label: part.name,
+                              price,
+                            });
+                          }
+                        };
+
+                        const cardContent = (
+                          <>
                             <div className="flex items-center justify-between gap-1.5">
                               <span className="text-xs font-semibold text-white truncate">{part.name}</span>
                               {active ? (
@@ -529,6 +529,60 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                             <div className="text-[10px] text-slate-400 mt-0.5 truncate font-mono-num">
                               {owned ? part.brand : `${formatEur(price)} · ${part.brand}`}
                             </div>
+                          </>
+                        );
+
+                        const cardSurfaceClass = active
+                          ? 'bg-orange-500/14 border-orange-500/65'
+                          : owned
+                            ? 'bg-white/[0.03] border-white/[0.06] hover:bg-white/[0.06]'
+                            : 'bg-[#151923] border-white/[0.06] hover:bg-[#1b202d]';
+
+                        if (isExhaust && onPreviewExhaust) {
+                          return (
+                            <div
+                              key={part.id}
+                              className={`shrink-0 w-[198px] rounded-xl border transition-colors flex items-stretch overflow-hidden ${cardSurfaceClass}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={handlePartCardSelect}
+                                className="flex-1 min-w-0 text-left px-3 py-2"
+                              >
+                                {cardContent}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPreviewExhaust(part.id);
+                                }}
+                                aria-label={`${part.name} Sound probehören`}
+                                title={`${part.name} Sound probehören`}
+                                className={`w-9 shrink-0 flex items-center justify-center border-l border-white/[0.07] transition-colors ${
+                                  isPreviewing
+                                    ? 'bg-orange-500/25 text-orange-300'
+                                    : 'text-slate-300 hover:bg-white/[0.08] hover:text-orange-400'
+                                }`}
+                              >
+                                {isPreviewing ? (
+                                  <Volume2 className="w-3.5 h-3.5 animate-pulse" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <button
+                            key={part.id}
+                            type="button"
+                            onClick={handlePartCardSelect}
+                            className={`shrink-0 text-left w-[178px] px-3 py-2 rounded-xl border transition-colors ${cardSurfaceClass}`}
+                          >
+                            {cardContent}
                           </button>
                         );
                       })}

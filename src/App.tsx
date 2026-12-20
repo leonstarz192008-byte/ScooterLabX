@@ -78,10 +78,17 @@ export default function App() {
 
   // Audio state synced truthfully with AudioContext
   const [audioStatus, setAudioStatus] = useState<AudioStatusInfo>(() => engineSound.getStatusInfo());
+  const [previewingExhaustId, setPreviewingExhaustId] = useState<string | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => engineSound.subscribe(setAudioStatus), []);
   useEffect(() => {
     engineSound.setProfileFromSetup(params, setup.parts.exhaust);
   }, [params, setup.parts.exhaust]);
+  useEffect(() => {
+    return () => {
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    };
+  }, []);
 
   // Refs for high-frequency 60Hz physics & rendering without React re-render overhead
   const paramsRef = useRef(params);
@@ -471,6 +478,27 @@ export default function App() {
     setSavedBuilds(deleteSavedBuild(id));
   }, []);
 
+  const handlePreviewExhaust = useCallback((exhaustId: string) => {
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    setPreviewingExhaustId(exhaustId);
+    const p = paramsRef.current;
+    void engineSound
+      .previewExhaust(exhaustId, p.displacementCc, p.revLimitRpm, p.idleRpm)
+      .then((durationMs) => {
+        if (previewTimerRef.current) {
+          clearTimeout(previewTimerRef.current);
+        }
+        const waitMs = Math.max(850, durationMs || 850);
+        previewTimerRef.current = setTimeout(() => {
+          setPreviewingExhaustId((prev) => (prev === exhaustId ? null : prev));
+          previewTimerRef.current = null;
+        }, waitMs);
+      });
+  }, []);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0F1115] text-[#F1F5F9]">
       {/* Persistent full-viewport 3D WebGL scene */}
@@ -624,6 +652,8 @@ export default function App() {
         onTestRev={() => {
           void engineSound.playRevBlip();
         }}
+        onUploadSample={(file, targetExhaustId) => engineSound.setCustomSampleFromFile(file, targetExhaustId)}
+        onClearSample={(targetExhaustId) => engineSound.clearCustomSampleForExhaust(targetExhaustId)}
       />
 
       {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
@@ -670,6 +700,8 @@ export default function App() {
         unlockedParts={account.progression.unlockedParts}
         onUnlockVehicle={account.unlockVehicle}
         onUnlockPart={account.unlockPart}
+        previewingExhaustId={previewingExhaustId}
+        onPreviewExhaust={handlePreviewExhaust}
       />
 
       <CommunityModal

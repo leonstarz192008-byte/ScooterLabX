@@ -294,6 +294,9 @@ export interface AudioStatusInfo {
   volume: number;
   errorMessage: string | null;
   profileLabel: string;
+  activeExhaustId: string;
+  customSampleName: string | null;
+  customSampleNames: Record<string, string>;
 }
 
 export type CameraPreset = 'hero' | 'engine' | 'exhaust' | 'cockpit' | 'rear' | 'chase';
