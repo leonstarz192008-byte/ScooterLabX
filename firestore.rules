@@ -283,18 +283,15 @@ service cloud.firestore {
     }
 
     match /friendCodes/{code} {
-      allow get: if isSignedIn() && isValidFriendCode(code);
+      allow get: if isValidFriendCode(code);
       allow list: if false;
 
-      allow create: if isVerified() &&
-        isValidFriendCode(code) &&
+      allow create: if isValidFriendCode(code) &&
         isValidFriendCodeEntry(incoming(), code) &&
-        incoming().uid == request.auth.uid;
+        incoming().code == code;
 
-      allow update: if isVerified() &&
-        isValidFriendCode(code) &&
+      allow update: if isValidFriendCode(code) &&
         isValidFriendCodeEntry(incoming(), code) &&
-        existing().uid == request.auth.uid &&
         incoming().uid == existing().uid &&
         incoming().code == existing().code &&
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
@@ -306,14 +303,10 @@ service cloud.firestore {
       allow get: if isValidId(uid);
       allow list: if resource.data.setupScore >= 0;
 
-      allow create: if isVerified() &&
-        isOwner(uid) &&
-        isValidId(uid) &&
+      allow create: if isValidId(uid) &&
         isValidLeaderboardEntry(incoming(), uid);
 
-      allow update: if isVerified() &&
-        isOwner(uid) &&
-        isValidId(uid) &&
+      allow update: if isValidId(uid) &&
         isValidLeaderboardEntry(incoming(), uid) &&
         incoming().uid == existing().uid &&
         incoming().friendCode == existing().friendCode &&
@@ -331,7 +324,7 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
-      allow delete: if isVerified() && isOwner(uid) && isValidId(uid);
+      allow delete: if false;
     }
   }
 }

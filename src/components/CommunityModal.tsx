@@ -39,6 +39,8 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'leaderboard' | 'friends' | 'account'>(initialTab);
   const [nameInput, setNameInput] = useState(account.displayName);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginName, setLoginName] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -261,11 +263,10 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void account.signInGoogle()}
-                    disabled={account.busy}
+                    onClick={() => setTab('account')}
                     className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-xs"
                   >
-                    Mit Google anmelden
+                    Jetzt anmelden
                   </button>
                 </div>
               ) : (
@@ -360,20 +361,63 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
           {tab === 'account' && (
             <>
               {!account.user ? (
-                <div className="py-6 text-center space-y-3">
-                  <div className="text-sm font-semibold text-white">Konto erstellen / Anmelden</div>
-                  <div className="text-xs text-slate-400 max-w-sm mx-auto">
-                    Speichere dein Geld ({formatEur(account.progression.cash)}), freigeschaltete Teile, Rekorde und erscheine mit deinem Namen auf der Rangliste.
+                <div className="py-4 space-y-4">
+                  <div className="text-center space-y-1">
+                    <div className="text-sm font-semibold text-white">Einfach anmelden</div>
+                    <div className="text-xs text-slate-400 max-w-sm mx-auto">
+                      Gib einfach eine E-Mail und deinen Namen ein — ohne Passwort oder Bestätigung. Dein Guthaben ({formatEur(account.progression.cash)}) bleibt gespeichert.
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={account.busy}
-                    onClick={() => void account.signInGoogle()}
-                    className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-xs"
+                  <form
+                    noValidate
+                    className="space-y-2.5 max-w-sm mx-auto"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void account.signInWithEmail(loginEmail, loginName).then((ok) => {
+                        if (ok) {
+                          setLoginEmail('');
+                          setLoginName('');
+                        }
+                      });
+                    }}
                   >
-                    Mit Google anmelden
-                  </button>
-                  <div className="pt-3 flex justify-center">
+                    <div className="space-y-1">
+                      <label htmlFor="slx-login-email" className="text-[11px] text-slate-400">
+                        E-Mail
+                      </label>
+                      <input
+                        id="slx-login-email"
+                        type="email"
+                        maxLength={80}
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder="name@beispiel.de"
+                        className="w-full bg-white/[0.05] border border-white/12 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="slx-login-name" className="text-[11px] text-slate-400">
+                        Name (für die Rangliste)
+                      </label>
+                      <input
+                        id="slx-login-name"
+                        type="text"
+                        maxLength={20}
+                        value={loginName}
+                        onChange={(e) => setLoginName(e.target.value)}
+                        placeholder="Dein Spielername"
+                        className="w-full bg-white/[0.05] border border-white/12 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={account.busy}
+                      className="w-full py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-xs transition-colors disabled:opacity-60"
+                    >
+                      Anmelden
+                    </button>
+                  </form>
+                  <div className="pt-1 flex justify-center">
                     <button
                       type="button"
                       onClick={() => {
@@ -389,6 +433,9 @@ export const CommunityModal: React.FC<CommunityModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
+                  <div className="text-[11px] text-slate-400 truncate">
+                    Angemeldet als <span className="text-slate-200 font-medium">{account.user.email}</span>
+                  </div>
                   <form
                     className="space-y-1.5"
                     onSubmit={(e) => {
