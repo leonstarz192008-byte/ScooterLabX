@@ -5,32 +5,38 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
-          package-manager-cache: false
 
       - name: Setup Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
 
       - name: Install dependencies & build web app
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
+          # Remove unused raw chat attachments from the APK web bundle so the APK stays small & fast to download
+          rm -rf dist/assets/aistudio
+          echo "=== Final web bundle size for Android APK ==="
+          du -sh dist
 
       - name: Create Capacitor 7 Android project & apply SCOOTERLAB X launcher icons
         run: |
@@ -39,32 +45,48 @@ jobs:
           npx cap add android
           npx cap sync android
           node scripts/apply-android-icons.mjs
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('android/app/src/main/AndroidManifest.xml'); print('✓ AndroidManifest.xml ist valides XML')"
           chmod +x android/gradlew
 
       - name: Build debug APK
         run: |
           cd android && ./gradlew clean assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../SCOOTERLAB-X.apk
+          ls -lh ../SCOOTERLAB-X.apk
 
-      - name: Verify SCOOTERLAB X launcher icons inside final APK
+      - name: Verify APK integrity, signing, alignment, and SCOOTERLAB X icons
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK="SCOOTERLAB-X.apk"
           test -f "$APK"
-          echo "=== APK launcher resource entries ==="
-          unzip -l "$APK" | grep -E 'ic_launcher' || { echo "FEHLER: Keine ic_launcher-Ressourcen in der APK gefunden!"; exit 1; }
+
+          echo "=== Verify ZIP integrity ==="
+          unzip -t "$APK" > /dev/null
+          echo "✓ APK ZIP-Archiv ist intakt"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+
+          echo "=== Verify 4-byte zipalign ==="
+          "$BUILD_TOOLS/zipalign" -c 4 "$APK"
+          echo "✓ zipalign OK"
+
+          echo "=== Verify APK signature (v1/v2/v3) ==="
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          echo "✓ APK-Signatur gültig"
+
+          echo "=== Verify package metadata via aapt2 ==="
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E 'package:|sdkVersion:|targetSdkVersion:|application-label:|application-icon-|launchable-activity:'
+
           echo "=== Confirm no old Capacitor vector launcher XML remains ==="
           if unzip -l "$APK" | grep -qE 'res/drawable(-v24)?/ic_launcher_(foreground|background)\.xml'; then
             echo "FEHLER: Altes Capacitor-Vektor-Icon in APK entdeckt!"
             exit 1
           fi
-          echo "=== Verify packaged icon metadata via aapt2 ==="
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
-          if [ -n "$AAPT2" ]; then
-            "$AAPT2" dump badging "$APK" | grep -E 'package:|application-label:|application-icon-|launchable-activity:'
-          fi
-          echo "=== Verify exact icon byte match against android-icons/res ==="
+
+          echo "=== Verify all SCOOTERLAB X launcher icons inside final APK ==="
           python3 - <<'PY'
-          import zipfile, hashlib, os
-          apk_path = "android/app/build/outputs/apk/debug/app-debug.apk"
+          import zipfile
+          apk_path = "SCOOTERLAB-X.apk"
           expected = [
               "mipmap-mdpi/ic_launcher.png",
               "mipmap-mdpi/ic_launcher_round.png",
@@ -95,24 +117,31 @@ jobs:
                       missing.append(p)
                       continue
                   if p.endswith(".png"):
-                      src_bytes = open(f"android-icons/res/{p}", "rb").read()
                       apk_bytes = z.read(matched)
-                      if hashlib.sha256(src_bytes).digest() != hashlib.sha256(apk_bytes).digest():
-                          if len(apk_bytes) < 512 or apk_bytes[:4] != b"\x89PNG":
-                              raise SystemExit(f"FEHLER: Ungültiges PNG in APK: {matched}")
-                          print(f"OK (aapt2-optimiert): {matched} ({len(apk_bytes)} Bytes)")
-                      else:
-                          print(f"OK (exakt identisch): {matched} ({len(apk_bytes)} Bytes)")
-                  else:
-                      print(f"OK (kompiliertes XML): {matched}")
+                      if len(apk_bytes) < 512 or apk_bytes[:4] != b"\x89PNG":
+                          raise SystemExit(f"FEHLER: Ungültiges PNG in APK: {matched}")
               if missing:
                   raise SystemExit(f"FEHLER: In APK fehlende Icon-Dateien: {missing}")
-          print("✓ Alle SCOOTERLAB-X Launcher-Icons sind nachweislich in der APK enthalten!")
+          print("✓ Alle SCOOTERLAB-X Launcher-Icons sind gültig in SCOOTERLAB-X.apk enthalten!")
           PY
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v6
+      - name: Upload APK artifact (ZIP backup)
+        uses: actions/upload-artifact@v4
         with:
-          name: scooterlab-x-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: scooterlab-x-apk
+          path: SCOOTERLAB-X.apk
           if-no-files-found: error
+
+      - name: Publish direct SCOOTERLAB-X.apk download to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" SCOOTERLAB-X.apk --clobber
+          else
+            gh release create "$TAG" SCOOTERLAB-X.apk \
+              --title "SCOOTERLAB X Android APK" \
+              --notes "Direkter APK-Download (ohne ZIP). Tippe auf SCOOTERLAB-X.apk, um die App direkt auf Android zu installieren." \
+              --latest
+          fi

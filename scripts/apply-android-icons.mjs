@@ -149,26 +149,26 @@ function patchAndVerifyManifest() {
   }
   let appTag = appTagMatch[0];
 
-  if (/android:icon="[^"]*"/.test(appTag)) {
-    appTag = appTag.replace(/android:icon="[^"]*"/, 'android:icon="@mipmap/ic_launcher"');
-  } else {
-    appTag = appTag.replace('<application', '<application\n        android:icon="@mipmap/ic_launcher"');
-  }
-
-  if (/android:roundIcon="[^"]*"/.test(appTag)) {
-    appTag = appTag.replace(/android:roundIcon="[^"]*"/, 'android:roundIcon="@mipmap/ic_launcher_round"');
-  } else {
-    appTag = appTag.replace('<application', '<application\n        android:roundIcon="@mipmap/ic_launcher_round"');
-  }
+  // Remove any duplicate existing icon/roundIcon attributes before setting once cleanly
+  appTag = appTag.replace(/\s+android:icon="[^"]*"/g, '');
+  appTag = appTag.replace(/\s+android:roundIcon="[^"]*"/g, '');
+  appTag = appTag.replace(
+    '<application',
+    '<application\n        android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"'
+  );
 
   xml = xml.replace(appTagMatch[0], appTag);
   fs.writeFileSync(MANIFEST_PATH, xml, 'utf8');
 
   const verify = fs.readFileSync(MANIFEST_PATH, 'utf8');
-  if (!verify.includes('android:icon="@mipmap/ic_launcher"') || !verify.includes('android:roundIcon="@mipmap/ic_launcher_round"')) {
-    throw new Error('AndroidManifest.xml Verifizierung fehlgeschlagen.');
+  const iconMatches = verify.match(/android:icon="@mipmap\/ic_launcher"/g) || [];
+  const roundMatches = verify.match(/android:roundIcon="@mipmap\/ic_launcher_round"/g) || [];
+  if (iconMatches.length !== 1 || roundMatches.length !== 1) {
+    throw new Error(
+      `AndroidManifest.xml Verifizierung fehlgeschlagen (icon=${iconMatches.length}, roundIcon=${roundMatches.length}).`
+    );
   }
-  console.log('✓ AndroidManifest.xml geprüft: android:icon="@mipmap/ic_launcher" & android:roundIcon="@mipmap/ic_launcher_round".');
+  console.log('✓ AndroidManifest.xml geprüft: android:icon="@mipmap/ic_launcher" & android:roundIcon="@mipmap/ic_launcher_round" (je genau 1x).');
 }
 
 function main() {
