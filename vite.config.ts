@@ -12,12 +12,18 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
         includeAssets: [
+          'favicon.ico',
           'favicon.png',
+          'favicon-16x16.png',
+          'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
+          'pwa-1024x1024.png',
           'pwa-maskable-512x512.png',
+          'pwa-maskable-1024x1024.png',
         ],
         manifest: {
           id: '/',
@@ -47,16 +53,31 @@ export default defineConfig(() => {
               purpose: 'any',
             },
             {
+              src: '/pwa-1024x1024.png',
+              sizes: '1024x1024',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
               src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+            {
+              src: '/pwa-maskable-1024x1024.png',
+              sizes: '1024x1024',
               type: 'image/png',
               purpose: 'maskable',
             },
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,woff,woff2,mp3,json}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -95,7 +116,7 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds, and mirrors manifest.json -> manifest.webmanifest.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -108,6 +129,11 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const manifestJson = path.resolve(distDir, 'manifest.json');
+          const manifestWeb = path.resolve(distDir, 'manifest.webmanifest');
+          if (fs.existsSync(manifestJson)) {
+            fs.copyFileSync(manifestJson, manifestWeb);
           }
         },
       },
