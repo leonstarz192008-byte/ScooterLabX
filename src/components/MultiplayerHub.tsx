@@ -37,6 +37,9 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
   social,
 }) => {
   const [tab, setTab] = useState<MultiplayerTab>(initialTab);
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
   const [displayNameInput, setDisplayNameInput] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -114,10 +117,10 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {social.isVerifiedUser && (
+            {social.isAuthenticatedUser && (
               <button
                 type="button"
-                onClick={() => void social.signOutGoogle()}
+                onClick={() => void social.signOutAccount()}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-[11px] text-slate-300 hover:text-rose-200 transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -187,32 +190,189 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto dock-scroll p-4 sm:p-6 space-y-4">
-          {/* Google Auth Gate */}
-          {!social.isVerifiedUser ? (
-            <div className="rounded-2xl bg-gradient-to-br from-[#160e2a] to-[#0c0814] border border-purple-500/35 p-6 text-center space-y-4 max-w-lg mx-auto my-4">
-              <div className="w-12 h-12 rounded-2xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center mx-auto">
-                <Users className="w-6 h-6 text-purple-300" />
-              </div>
-              <div>
+          {/* Email & Password Auth Gate (works in Web, PWA & Android APK without Google Sign-In) */}
+          {!social.isAuthenticatedUser ? (
+            <div className="rounded-2xl bg-gradient-to-br from-[#160e2a] to-[#0c0814] border border-purple-500/35 p-5 sm:p-6 space-y-4 max-w-md mx-auto my-2">
+              <div className="text-center space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center mx-auto">
+                  <Users className="w-5 h-5 text-purple-300" />
+                </div>
                 <h3 className="font-display text-lg font-bold text-white">
-                  Online-Konto verbinden
+                  {authMode === 'login'
+                    ? 'Online anmelden'
+                    : authMode === 'register'
+                      ? 'Online-Konto erstellen'
+                      : 'Passwort zurücksetzen'}
                 </h3>
-                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-                  Melde dich mit Google an, um deinen eindeutigen <span className="text-purple-300 font-semibold">@Benutzernamen</span> zu sichern,
-                  echte Freunde hinzuzufügen und weltweit 1v1 Drag Races zu fahren.
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {authMode === 'reset'
+                    ? 'Gib deine E-Mail ein, um einen Reset-Link zu erhalten.'
+                    : 'Melde dich mit E-Mail und Passwort an — funktioniert auch direkt in der Android-APK ohne Google.'}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={social.authBusy}
-                onClick={() => void social.signInWithGoogle()}
-                className="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-sm shadow-[0_0_24px_rgba(147,51,234,0.45)] transition-colors disabled:opacity-60"
+
+              {authMode !== 'reset' && (
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/45 border border-purple-500/25">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      social.clearError();
+                      social.clearNotice();
+                    }}
+                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      authMode === 'login'
+                        ? 'bg-purple-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Anmelden
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register');
+                      social.clearError();
+                      social.clearNotice();
+                    }}
+                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      authMode === 'register'
+                        ? 'bg-purple-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Registrieren
+                  </button>
+                </div>
+              )}
+
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (authMode === 'login') {
+                    void social.signInWithEmail(emailInput, passwordInput).then((ok) => {
+                      if (ok) setPasswordInput('');
+                    });
+                  } else if (authMode === 'register') {
+                    void social
+                      .registerWithEmail(emailInput, passwordInput, usernameInput, displayNameInput)
+                      .then((ok) => {
+                        if (ok) setPasswordInput('');
+                      });
+                  } else {
+                    void social.resetPassword(emailInput).then((ok) => {
+                      if (ok) setAuthMode('login');
+                    });
+                  }
+                }}
               >
-                <LogIn className="w-4 h-4" />
-                {social.authBusy ? 'Anmeldung läuft…' : 'Mit Google anmelden'}
-              </button>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Deine bisherigen Fahrzeuge, Tuning-Setups, MP3s und dein Guthaben bleiben vollständig erhalten.
+                <div>
+                  <label className="block text-[11px] text-slate-300 mb-1">E-Mail</label>
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="fahrer@beispiel.de"
+                    className="w-full px-3 py-2.5 rounded-lg bg-black/50 border border-purple-500/30 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400"
+                  />
+                </div>
+
+                {authMode !== 'reset' && (
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">Passwort</label>
+                    <input
+                      type="password"
+                      autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                      required
+                      minLength={6}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="Mindestens 6 Zeichen"
+                      className="w-full px-3 py-2.5 rounded-lg bg-black/50 border border-purple-500/30 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400"
+                    />
+                  </div>
+                )}
+
+                {authMode === 'register' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-slate-300 mb-1">@Benutzername</label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-purple-400 font-bold text-sm">@</span>
+                        <input
+                          type="text"
+                          value={usernameInput}
+                          onChange={(e) => setUsernameInput(e.target.value)}
+                          placeholder="aerox_king"
+                          maxLength={18}
+                          className="w-full pl-7 pr-3 py-2 rounded-lg bg-black/50 border border-purple-500/30 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-300 mb-1">Anzeigename</label>
+                      <input
+                        type="text"
+                        value={displayNameInput}
+                        onChange={(e) => setDisplayNameInput(e.target.value)}
+                        placeholder="Max"
+                        maxLength={28}
+                        className="w-full px-3 py-2 rounded-lg bg-black/50 border border-purple-500/30 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={social.authBusy}
+                  className="inline-flex items-center justify-center gap-2 w-full px-5 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-sm shadow-[0_0_24px_rgba(147,51,234,0.45)] transition-colors disabled:opacity-60"
+                >
+                  <LogIn className="w-4 h-4" />
+                  {social.authBusy
+                    ? 'Bitte warten…'
+                    : authMode === 'login'
+                      ? 'Mit E-Mail anmelden'
+                      : authMode === 'register'
+                        ? 'Konto erstellen & starten'
+                        : 'Reset-Link senden'}
+                </button>
+              </form>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+                {authMode === 'login' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('reset');
+                      social.clearError();
+                      social.clearNotice();
+                    }}
+                    className="text-purple-300 hover:text-purple-200 underline underline-offset-2"
+                  >
+                    Passwort vergessen?
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      social.clearError();
+                      social.clearNotice();
+                    }}
+                    className="text-purple-300 hover:text-purple-200 underline underline-offset-2"
+                  >
+                    Zurück zur Anmeldung
+                  </button>
+                )}
+                <span>Kein Google-Konto nötig</span>
+              </div>
+
+              <p className="text-[10px] text-slate-400 text-center leading-relaxed border-t border-white/10 pt-2.5">
+                Deine Fahrzeuge, Setups, MP3s und dein Guthaben bleiben vollständig erhalten.
               </p>
             </div>
           ) : !social.profile && social.profileLoaded ? (

@@ -718,15 +718,15 @@ service cloud.firestore {
     // =========================================================================
 
     match /socialProfiles/{uid} {
-      allow get: if isVerified() && isValidId(uid);
-      allow list: if isVerified() && resource.data.usernameLower.size() >= 3;
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.usernameLower.size() >= 3;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isOwner(uid) &&
         isValidId(uid) &&
         isValidSocialProfile(incoming(), uid);
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isOwner(uid) &&
         isValidId(uid) &&
         isValidSocialProfile(incoming(), uid) &&
@@ -750,15 +750,15 @@ service cloud.firestore {
     }
 
     match /usernames/{usernameLower} {
-      allow get: if isVerified() && isValidUsernameLower(usernameLower);
+      allow get: if isSignedIn() && isValidUsernameLower(usernameLower);
       allow list: if false;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidUsernameLower(usernameLower) &&
         isValidUsernameEntry(incoming(), usernameLower) &&
         incoming().uid == request.auth.uid;
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidUsernameLower(usernameLower) &&
         isValidUsernameEntry(incoming(), usernameLower) &&
         existing().uid == request.auth.uid &&
@@ -766,20 +766,20 @@ service cloud.firestore {
         incoming().usernameLower == existing().usernameLower &&
         incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'updatedAt']);
 
-      allow delete: if isVerified() &&
+      allow delete: if isSignedIn() &&
         isValidUsernameLower(usernameLower) &&
         existing().uid == request.auth.uid;
     }
 
     match /friendRequests/{reqId} {
-      allow get: if isVerified() &&
+      allow get: if isSignedIn() &&
         isValidPairId(reqId) &&
         (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
 
-      allow list: if isVerified() &&
+      allow list: if isSignedIn() &&
         (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidPairId(reqId) &&
         isValidFriendRequest(incoming(), reqId) &&
         incoming().fromUid == request.auth.uid &&
@@ -787,7 +787,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         reqId == (incoming().fromUid + '_' + incoming().toUid);
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidPairId(reqId) &&
         isValidFriendRequest(incoming(), reqId) &&
         existing().status == 'pending' &&
@@ -800,20 +800,20 @@ service cloud.firestore {
           (request.auth.uid == existing().fromUid && incoming().status == 'declined')
         );
 
-      allow delete: if isVerified() &&
+      allow delete: if isSignedIn() &&
         isValidPairId(reqId) &&
         (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
     match /friendships/{pairId} {
-      allow get: if isVerified() &&
+      allow get: if isSignedIn() &&
         isValidPairId(pairId) &&
         request.auth.uid in existing().participants;
 
-      allow list: if isVerified() &&
+      allow list: if isSignedIn() &&
         request.auth.uid in resource.data.participants;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidPairId(pairId) &&
         isValidFriendship(incoming(), pairId) &&
         request.auth.uid in incoming().participants &&
@@ -821,27 +821,27 @@ service cloud.firestore {
 
       allow update: if false;
 
-      allow delete: if isVerified() &&
+      allow delete: if isSignedIn() &&
         isValidPairId(pairId) &&
         request.auth.uid in existing().participants;
     }
 
     match /raceInvites/{inviteId} {
-      allow get: if isVerified() &&
+      allow get: if isSignedIn() &&
         isValidId(inviteId) &&
         (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
 
-      allow list: if isVerified() &&
+      allow list: if isSignedIn() &&
         (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(inviteId) &&
         isValidRaceInvite(incoming(), inviteId) &&
         incoming().fromUid == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().createdAt == request.time;
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(inviteId) &&
         isValidRaceInvite(incoming(), inviteId) &&
         existing().status == 'pending' &&
@@ -855,18 +855,18 @@ service cloud.firestore {
           (request.auth.uid == existing().fromUid && incoming().status == 'cancelled')
         );
 
-      allow delete: if isVerified() &&
+      allow delete: if isSignedIn() &&
         isValidId(inviteId) &&
         (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
     match /raceRooms/{roomCode} {
-      // Exact room code lookup allows any verified player to join a private room by 6-char code
-      allow get: if isVerified() && isValidRoomCode(roomCode);
+      // Exact room code lookup allows any signed-in player to join a private room by 6-char code
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
       // Listing only returns rooms the caller participates in
-      allow list: if isVerified() && request.auth.uid in resource.data.participants;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidRoomCode(roomCode) &&
         isValidRaceRoom(incoming(), roomCode) &&
         incoming().hostUid == request.auth.uid &&
@@ -875,7 +875,7 @@ service cloud.firestore {
         incoming().status == 'waiting' &&
         incoming().createdAt == request.time;
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidRoomCode(roomCode) &&
         isValidRaceRoom(incoming(), roomCode) &&
         existing().status != 'cancelled' &&
@@ -947,14 +947,14 @@ service cloud.firestore {
     }
 
     match /raceHistory/{raceId} {
-      allow get: if isVerified() &&
+      allow get: if isSignedIn() &&
         isValidId(raceId) &&
         request.auth.uid in existing().participants;
 
-      allow list: if isVerified() &&
+      allow list: if isSignedIn() &&
         request.auth.uid in resource.data.participants;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(raceId) &&
         isValidRaceHistoryEntry(incoming(), raceId) &&
         request.auth.uid in incoming().participants &&

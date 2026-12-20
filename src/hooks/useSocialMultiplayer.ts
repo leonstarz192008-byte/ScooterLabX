@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  GoogleAuthProvider,
   User,
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
-  signInWithPopup,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import {
   Timestamp,
@@ -262,17 +264,32 @@ function parseRaceRoom(data: Record<string, unknown>): RaceRoomDoc {
 }
 
 function translateAuthError(err: unknown): string {
+  const code = (err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '');
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('popup-blocked')) {
-    return 'Popup wurde blockiert. Bitte erlaube Popups für die Google-Anmeldung.';
+  const full = `${code} ${msg}`;
+
+  if (full.includes('operation-not-allowed')) {
+    return 'E-Mail/Passwort-Anmeldung ist in der Firebase Console noch nicht aktiviert (Authentication → Sign-in method → E-Mail/Passwort einschalten).';
   }
-  if (msg.includes('popup-closed-by-user')) {
-    return 'Google-Anmeldung wurde abgebrochen.';
+  if (full.includes('email-already-in-use')) {
+    return 'Diese E-Mail-Adresse ist bereits registriert. Bitte melde dich einfach an.';
   }
-  if (msg.includes('unauthorized-domain')) {
-    return 'Diese Domain ist in Firebase Auth noch nicht autorisiert (Authorized Domains).';
+  if (full.includes('invalid-credential') || full.includes('wrong-password') || full.includes('user-not-found')) {
+    return 'E-Mail oder Passwort ist falsch.';
   }
-  if (msg.includes('network-request-failed')) {
+  if (full.includes('weak-password')) {
+    return 'Das Passwort muss mindestens 6 Zeichen lang sein.';
+  }
+  if (full.includes('invalid-email')) {
+    return 'Bitte gib eine gültige E-Mail-Adresse ein.';
+  }
+  if (full.includes('too-many-requests')) {
+    return 'Zu viele Versuche. Bitte warte kurz und versuche es erneut.';
+  }
+  if (full.includes('user-disabled')) {
+    return 'Dieses Konto wurde deaktiviert.';
+  }
+  if (full.includes('network-request-failed')) {
     return 'Keine Netzwerkverbindung zu Firebase.';
   }
   return 'Anmeldung oder Online-Aktion fehlgeschlagen. Bitte erneut versuchen.';
@@ -366,8 +383,8 @@ export function useSocialMultiplayer({
     return unsub;
   }, []);
 
-  const isVerifiedUser = Boolean(firebaseUser && firebaseUser.emailVerified);
-  const currentUid = isVerifiedUser ? firebaseUser!.uid : null;
+  const isAuthenticatedUser = Boolean(firebaseUser);
+  const currentUid = isAuthenticatedUser ? firebaseUser!.uid : null;
 
   // Subscribe to own social profile
   useEffect(() => {
@@ -724,26 +741,149 @@ export function useSocialMultiplayer({
 
   // === Actions ===
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithEmail = useCallback(async (rawEmail: string, password: string): Promise<boolean> => {
     setError(null);
     setNotice(null);
+    const email = rawEmail.trim();
+    if (!email || !email.includes('@')) {
+      setError('Bitte gib eine gültige E-Mail-Adresse ein.');
+      return false;
+    }
+    if (password.length < 6) {
+      setError('Bitte gib dein Passwort ein (mindestens 6 Zeichen).');
+      return false;
+    }
     setAuthBusy(true);
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
-      setNotice('Erfolgreich mit Google angemeldet.');
+      await signInWithEmailAndPassword(auth, email, password);
+      setNotice('Erfolgreich angemeldet.');
+      return true;
     } catch (err) {
       setError(translateAuthError(err));
+      return false;
     } finally {
       setAuthBusy(false);
     }
   }, []);
 
-  const signOutGoogle = useCallback(async () => {
+  const registerWithEmail = useCallback(
+    async (
+      rawEmail: string,
+      password: string,
+      rawUsername?: string,
+      rawDisplayName?: string
+    ): Promise<boolean> => {
+      setError(null);
+      setNotice(null);
+      const email = rawEmail.trim();
+      if (!email || !email.includes('@')) {
+        setError('Bitte gib eine gültige E-Mail-Adresse ein.');
+        return false;
+      }
+      if (password.length < 6) {
+        setError('Das Passwort muss mindestens 6 Zeichen lang sein.');
+        return false;
+      }
+
+      const wantsUsername = Boolean(rawUsername && rawUsername.trim().length > 0);
+      const cleanedUsername = wantsUsername ? sanitizeDisplayUsername(rawUsername!) : '';
+      const lowerUsername = wantsUsername ? normalizeUsername(cleanedUsername) : '';
+      if (wantsUsername && !isValidUsername(cleanedUsername)) {
+        setError('Benutzername: 3–18 Zeichen (Buchstaben, Zahlen, Unterstrich).');
+        return false;
+      }
+
+      const fallbackDisplay = email.split('@')[0]?.slice(0, 24) || 'Fahrer';
+      const displayName = (rawDisplayName?.trim() || cleanedUsername || fallbackDisplay).slice(0, 28);
+
+      setAuthBusy(true);
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        const uid = cred.user.uid;
+        try {
+          await updateProfile(cred.user, { displayName });
+        } catch {
+          // Non-fatal display name sync
+        }
+
+        if (wantsUsername && lowerUsername) {
+          try {
+            const usernameRef = doc(db, 'usernames', lowerUsername);
+            const existingSnap = await getDoc(usernameRef);
+            if (existingSnap.exists() && existingSnap.data()['uid'] !== uid) {
+              setNotice('Konto erstellt! Der Benutzername war schon vergeben – bitte wähle gleich einen anderen.');
+              return true;
+            }
+            const batch = writeBatch(db);
+            batch.set(usernameRef, {
+              usernameLower: lowerUsername,
+              username: cleanedUsername,
+              uid,
+              displayName,
+              updatedAt: serverTimestamp(),
+            });
+            batch.set(doc(db, 'socialProfiles', uid), {
+              uid,
+              username: cleanedUsername,
+              usernameLower: lowerUsername,
+              displayName,
+              avatarColor: pickAvatarColor(uid),
+              photoUrl: '',
+              status: 'online',
+              activity: activeRoomCodeRef.current ? 'drag' : activityRef.current,
+              vehicleName: vehicleNameRef.current.slice(0, 64),
+              peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
+              topSpeedKmh: Number(Math.min(260, Math.max(0, topSpeedRef.current)).toFixed(0)),
+              lastSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
+            setNotice(`Konto erstellt! Willkommen @${cleanedUsername}.`);
+            return true;
+          } catch (profileErr) {
+            console.warn('Initial profile creation skipped:', profileErr);
+            setNotice('Konto erstellt! Bitte lege jetzt deinen @Benutzernamen fest.');
+            return true;
+          }
+        }
+
+        setNotice('Konto erstellt! Wähle jetzt deinen @Benutzernamen.');
+        return true;
+      } catch (err) {
+        setError(translateAuthError(err));
+        return false;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    []
+  );
+
+  const resetPassword = useCallback(async (rawEmail: string): Promise<boolean> => {
+    setError(null);
+    setNotice(null);
+    const email = rawEmail.trim();
+    if (!email || !email.includes('@')) {
+      setError('Bitte gib die E-Mail-Adresse deines Kontos ein.');
+      return false;
+    }
+    setAuthBusy(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setNotice('Link zum Zurücksetzen des Passworts wurde per E-Mail gesendet.');
+      return true;
+    } catch (err) {
+      setError(translateAuthError(err));
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const signOutAccount = useCallback(async () => {
     setError(null);
     try {
-      if (currentUid && profile) {
+      if (currentUid && hasProfileRef.current) {
         await writePresence('offline', true);
       }
       await signOut(auth);
@@ -751,12 +891,12 @@ export function useSocialMultiplayer({
     } catch (err) {
       setError(translateAuthError(err));
     }
-  }, [currentUid, profile, writePresence]);
+  }, [currentUid, writePresence]);
 
   const claimUsername = useCallback(
     async (rawUsername: string, rawDisplayName?: string): Promise<boolean> => {
       if (!currentUid || !firebaseUser) {
-        setError('Bitte zuerst mit Google anmelden.');
+        setError('Bitte zuerst mit E-Mail und Passwort anmelden.');
         return false;
       }
       setError(null);
@@ -976,7 +1116,7 @@ export function useSocialMultiplayer({
   const createRaceRoom = useCallback(
     async (distanceM: TrackDistanceM = 200): Promise<string | null> => {
       if (!currentUid || !profile) {
-        setError('Bitte zuerst mit Google anmelden und einen Benutzernamen wählen.');
+        setError('Bitte zuerst mit E-Mail anmelden und einen Benutzernamen wählen.');
         return null;
       }
       setError(null);
@@ -1026,7 +1166,7 @@ export function useSocialMultiplayer({
   const joinRaceRoomByCode = useCallback(
     async (rawCode: string): Promise<boolean> => {
       if (!currentUid || !profile) {
-        setError('Bitte zuerst mit Google anmelden und einen Benutzernamen wählen.');
+        setError('Bitte zuerst mit E-Mail anmelden und einen Benutzernamen wählen.');
         return false;
       }
       const code = rawCode.trim().toUpperCase();
@@ -1426,7 +1566,7 @@ export function useSocialMultiplayer({
   return {
     authReady,
     firebaseUser,
-    isVerifiedUser,
+    isAuthenticatedUser,
     authBusy,
     error,
     notice,
@@ -1445,8 +1585,10 @@ export function useSocialMultiplayer({
     activeRoom,
     searchResults,
     searching,
-    signInWithGoogle,
-    signOutGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    resetPassword,
+    signOutAccount,
     claimUsername,
     searchUsersByUsername,
     sendFriendRequest,
