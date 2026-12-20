@@ -496,8 +496,12 @@ export function buildDetailedWheel(
     color: '#d4dce6',
     metalness: 0.94,
     roughness: 0.2,
+    emissive: new THREE.Color('#ff4500'),
+    emissiveIntensity: 0.0,
   });
+  rotorMat.name = isRear ? 'rearRotorMat' : 'frontRotorMat';
   const rotorMesh = new THREE.Mesh(createWaveRotorGeometry(rotorOuter, rotorInner, 0.005), rotorMat);
+  rotorMesh.name = isRear ? 'rearRotorMesh' : 'frontRotorMesh';
   rotorMesh.position.z = rotorSideZ;
   group.add(rotorMesh);
 

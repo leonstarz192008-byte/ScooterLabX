@@ -190,3 +190,55 @@ test('Mod settings: PIN verification, wheelieControl anti-loop prevents crash, p
     `Expected boosted speed (${msToKmh(boosted.speedMs).toFixed(1)}) > 1.25x base (${msToKmh(base.speedMs).toFixed(1)})`
   );
 });
+
+test('Dynamic suspension load transfer, rotor heating, and cornering slip', () => {
+  const setup = buildPreset('yamaha-aerox-50-2008', 'racing_70');
+  const params = resolveSetupParams(setup);
+  let state = createInitialSimState(params);
+
+  // 1. Hard acceleration compresses rear shock (shockSquatM > 0)
+  for (let i = 0; i < 80; i++) {
+    state = stepSimulation(
+      state,
+      params,
+      { throttle: 1, brake: 0, rearBrake: 0, clutch: 0, leanBack: false, steer: 0 },
+      0.02
+    );
+  }
+  assert.ok(state.shockSquatM > 0.005, `Expected shock squat under launch, got ${state.shockSquatM}m`);
+  assert.ok(state.forkCompressionM < 0.002, `Expected no fork compression under launch`);
+
+  // 2. Hard braking from speed compresses front forks and heats the front brake rotor
+  let peakForkComp = 0;
+  let peakRotorHeat = 0;
+  for (let i = 0; i < 40; i++) {
+    state = stepSimulation(
+      state,
+      params,
+      { throttle: 0, brake: 1, rearBrake: 0.5, clutch: 0, leanBack: false, steer: 0 },
+      0.02
+    );
+    if (state.forkCompressionM > peakForkComp) peakForkComp = state.forkCompressionM;
+    if (state.brakeRotorHeat > peakRotorHeat) peakRotorHeat = state.brakeRotorHeat;
+  }
+  assert.ok(peakForkComp > 0.01, `Expected peak fork compression under braking, got ${peakForkComp}m`);
+  assert.ok(peakRotorHeat > 0.03, `Expected brake rotor heat under braking, got ${peakRotorHeat}`);
+
+  // 3. High-speed cornering induces progressive lateral slip
+  let cornerState = createInitialSimState(params);
+  cornerState.speedMs = 20; // 72 km/h
+  for (let i = 0; i < 30; i++) {
+    cornerState = stepSimulation(
+      cornerState,
+      params,
+      { throttle: 0.5, brake: 0, rearBrake: 0, clutch: 0, leanBack: false, steer: 0.8 },
+      0.02,
+      true,
+      undefined,
+      true // freeSteer
+    );
+  }
+  assert.ok(Math.abs(cornerState.leanAngleRad) > 0.2, `Expected realistic lean angle in corners`);
+  assert.ok(Math.abs(cornerState.slipAngleRad) > 0.01, `Expected subtle progressive tire slip angle in corners`);
+});
+

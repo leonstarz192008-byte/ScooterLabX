@@ -291,6 +291,11 @@ export interface SimState {
   lastBankedTimerS: number;
   lastCrashLostCash: number;
   speedBonusAccum: number;
+  // Dynamic suspension, thermal and tire slip physics
+  forkCompressionM: number;
+  shockSquatM: number;
+  brakeRotorHeat: number;
+  slipAngleRad: number;
 }
 
 export interface DynoRunState {

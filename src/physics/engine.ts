@@ -707,6 +707,10 @@ export function createInitialSimState(params: ResolvedSetupParams): SimState {
     lastBankedTimerS: 0,
     lastCrashLostCash: 0,
     speedBonusAccum: 0,
+    forkCompressionM: 0,
+    shockSquatM: 0,
+    brakeRotorHeat: 0,
+    slipAngleRad: 0,
   };
 }
 
@@ -895,6 +899,26 @@ export function stepSimulation(
     s.worldZ = s.lateralM;
   }
   s.wheelRotationRad += (s.speedMs / params.wheelRadiusRearM) * dt;
+
+  // Dynamic suspension load transfer (fork dive under braking & rear shock squat under acceleration)
+  const targetForkComp = clamp(Math.max(0, -s.accelMs2) * 0.0036, 0, 0.042);
+  s.forkCompressionM = (s.forkCompressionM ?? 0) + (targetForkComp - (s.forkCompressionM ?? 0)) * clamp(dt * 14, 0, 1);
+
+  const targetShockSquat = clamp(Math.max(0, s.accelMs2) * 0.0026, 0, 0.032);
+  s.shockSquatM = (s.shockSquatM ?? 0) + (targetShockSquat - (s.shockSquatM ?? 0)) * clamp(dt * 12, 0, 1);
+
+  // Dynamic brake rotor heating from friction and convective airflow cooling
+  const brakeIntensity = clamp(inputs.brake, 0, 1) + clamp(inputs.rearBrake, 0, 1) * 0.4;
+  const heatInflow = brakeIntensity * (s.speedMs / 20) * 0.72;
+  const cooling = 0.24 + (s.speedMs / 28) * 0.82;
+  s.brakeRotorHeat = clamp((s.brakeRotorHeat ?? 0) + (heatInflow - (s.brakeRotorHeat ?? 0) * cooling) * dt, 0, 1.0);
+
+  // Progressive tire lateral slip angle at high lean angles
+  const targetSlip =
+    s.speedMs > 4.0 && Math.abs(s.leanAngleRad) > 0.32
+      ? s.leanAngleRad * 0.075 * (1.15 - clamp(params.gripMult - 0.9, 0, 0.45))
+      : 0;
+  s.slipAngleRad = (s.slipAngleRad ?? 0) + (targetSlip - (s.slipAngleRad ?? 0)) * clamp(dt * 9, 0, 1);
 
   // Update physical telemetry fields
   s.currentPs = Math.max(0, enginePs);

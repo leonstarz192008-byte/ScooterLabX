@@ -2017,17 +2017,19 @@ export function useSocialMultiplayer({
       await setDoc(doc(db, 'openWorldSessions', code, 'players', currentUid), {
         uid: currentUid,
         username: profile.username,
-        displayName: profile.displayName,
-        avatarColor: profile.avatarColor || '#9333ea',
-        vehicleName: vehicleNameRef.current.slice(0, 64),
-        peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
-        setup: safeSetup,
+        displayName: profile.displayName.slice(0, 24),
+        avatarColor: (profile.avatarColor || '#9333ea').slice(0, 16),
         x: Number(Math.min(180, Math.max(-180, pose.x)).toFixed(2)),
         z: Number(Math.min(180, Math.max(-180, pose.z)).toFixed(2)),
-        headingRad: Number(Math.min(10, Math.max(-10, pose.headingRad)).toFixed(3)),
-        speedMs: Number(Math.min(100, Math.max(-20, pose.speedMs)).toFixed(2)),
-        wheelieRad: Number(Math.min(1.5, Math.max(-0.5, pose.wheelieRad)).toFixed(3)),
-        leanRad: Number(Math.min(1.5, Math.max(-1.5, pose.leanRad)).toFixed(3)),
+        headingRad: Number(Math.min(9.9, Math.max(-9.9, pose.headingRad)).toFixed(3)),
+        speedMs: Number(Math.min(80, Math.max(-10, pose.speedMs)).toFixed(2)),
+        wheelieRad: Number(Math.min(1.15, Math.max(-0.4, pose.wheelieRad)).toFixed(3)),
+        leanRad: Number(Math.min(1.15, Math.max(-1.15, pose.leanRad)).toFixed(3)),
+        vehicleId: safeSetup.vehicleId.slice(0, 64),
+        vehicleName: vehicleNameRef.current.slice(0, 64),
+        setup: safeSetup,
+        peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
+        updatedAtMs: Date.now(),
         updatedAt: serverTimestamp(),
       });
     },
@@ -2042,17 +2044,19 @@ export function useSocialMultiplayer({
       }
       setError(null);
       const code = generateRoomCode();
-      const name = rawName.trim().slice(0, 60) || `${profile.displayName}s Open World`;
+      const rawTrimmed = rawName.trim().slice(0, 36);
+      const name = (rawTrimmed || `${profile.displayName}s Welt`).slice(0, 40);
       try {
         await setDoc(doc(db, 'openWorldSessions', code), {
           worldCode: code,
           name,
           hostUid: currentUid,
+          hostName: profile.displayName.slice(0, 24),
           hostUsername: profile.username,
-          hostName: profile.displayName,
           isPrivate,
           allowedUids: [currentUid],
-          playerCount: 1,
+          status: 'active',
+          maxPlayers: 10,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });

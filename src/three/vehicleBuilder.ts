@@ -26,6 +26,7 @@ export interface BuiltVehicleRig {
   crankSpin: THREE.Object3D | null;
   variatorSpin: THREE.Object3D | null;
   clutchSpin: THREE.Object3D | null;
+  frontRotorMat?: THREE.MeshStandardMaterial | null;
   dispose: () => void;
 }
 
@@ -1294,6 +1295,13 @@ export function buildVehicleRig(
     });
   };
 
+  let frontRotorMat: THREE.MeshStandardMaterial | null = null;
+  frontWheelSpin.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.name === 'frontRotorMesh' && child.material instanceof THREE.MeshStandardMaterial) {
+      frontRotorMat = child.material;
+    }
+  });
+
   return {
     root,
     pitchPivot,
@@ -1306,6 +1314,7 @@ export function buildVehicleRig(
     crankSpin,
     variatorSpin,
     clutchSpin,
+    frontRotorMat,
     dispose,
   };
 }

@@ -941,14 +941,28 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           camTransitionActive = false;
         }
 
+        // Dynamic suspension load transfer (fork dive / shock squat) & 2-stroke idle vibration
+        const suspPitch = (sim.shockSquatM ?? 0) * 0.45 - (sim.forkCompressionM ?? 0) * 0.55;
+        const effPitch = sim.wheelieAngleRad + (sim.wheelieAngleRad < 0.05 ? suspPitch : 0);
+        const engineVibe =
+          sim.rpm > 500
+            ? Math.sin((sim.rpm / 60) * Math.PI * 2 * (sim.timeS || performance.now() * 0.001)) *
+              (sim.speedMs < 0.5 ? 0.00085 : 0.00035)
+            : 0;
+
         // Player scooter in Open World
-        vehicleRig.root.position.set(sim.worldX, 0, sim.worldZ);
+        vehicleRig.root.position.set(sim.worldX, engineVibe, sim.worldZ);
         vehicleRig.root.rotation.y = sim.worldHeadingRad;
         vehicleRig.root.rotation.x = sim.leanAngleRad;
-        vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+        vehicleRig.pitchPivot.rotation.z = effPitch;
         vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
         vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
         vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+        if (vehicleRig.frontRotorMat) {
+          const heat = sim.brakeRotorHeat ?? 0;
+          vehicleRig.frontRotorMat.emissiveIntensity = heat > 0.05 ? (heat - 0.05) * 2.2 : 0;
+        }
 
         const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
         if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
@@ -1144,14 +1158,28 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           treeGlowLight.intensity = 0;
         }
 
+        // Dynamic suspension load transfer & 2-stroke idle vibration
+        const raceSuspPitch = (sim.shockSquatM ?? 0) * 0.45 - (sim.forkCompressionM ?? 0) * 0.55;
+        const raceEffPitch = sim.wheelieAngleRad + (sim.wheelieAngleRad < 0.05 ? raceSuspPitch : 0);
+        const raceEngineVibe =
+          sim.rpm > 500
+            ? Math.sin((sim.rpm / 60) * Math.PI * 2 * (sim.timeS || performance.now() * 0.001)) *
+              (sim.speedMs < 0.5 ? 0.00085 : 0.00035)
+            : 0;
+
         // Player scooter on Lane 1 (z = -1.65)
-        vehicleRig.root.position.set(0, 0, -1.65);
+        vehicleRig.root.position.set(0, raceEngineVibe, -1.65);
         vehicleRig.root.rotation.y = 0;
         vehicleRig.root.rotation.x = 0;
-        vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+        vehicleRig.pitchPivot.rotation.z = raceEffPitch;
         vehicleRig.steeringPivot.rotation.y = 0;
         vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
         vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+        if (vehicleRig.frontRotorMat) {
+          const heat = sim.brakeRotorHeat ?? 0;
+          vehicleRig.frontRotorMat.emissiveIntensity = heat > 0.05 ? (heat - 0.05) * 2.2 : 0;
+        }
 
         const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
         if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
@@ -1270,11 +1298,25 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           }
         }
 
+        // Dynamic suspension load transfer & 2-stroke engine vibration
+        const driveSuspPitch = (sim.shockSquatM ?? 0) * 0.45 - (sim.forkCompressionM ?? 0) * 0.55;
+        const driveEffPitch = sim.wheelieAngleRad + (sim.wheelieAngleRad < 0.05 ? driveSuspPitch : 0);
+        const driveEngineVibe =
+          sim.rpm > 500
+            ? Math.sin((sim.rpm / 60) * Math.PI * 2 * (sim.timeS || performance.now() * 0.001)) *
+              (sim.speedMs < 0.5 ? 0.00085 : 0.00035)
+            : 0;
+
+        if (vehicleRig.frontRotorMat) {
+          const heat = sim.brakeRotorHeat ?? 0;
+          vehicleRig.frontRotorMat.emissiveIntensity = heat > 0.05 ? (heat - 0.05) * 2.2 : 0;
+        }
+
         if (isChaseDrive) {
-          vehicleRig.root.position.set(sim.worldX, sim.crashRollRad * 0.14, sim.worldZ);
+          vehicleRig.root.position.set(sim.worldX, sim.crashRollRad * 0.14 + driveEngineVibe, sim.worldZ);
           vehicleRig.root.rotation.y = sim.worldHeadingRad;
           vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad);
-          vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+          vehicleRig.pitchPivot.rotation.z = driveEffPitch;
           vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
           vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
           vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
@@ -1324,10 +1366,10 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           updateTrackProps(sim.distanceM);
 
           // Lateral steering & wheelie pitch directly around rear tire contact patch!
-          vehicleRig.root.position.set(0, sim.crashRollRad * 0.14, sim.lateralM);
+          vehicleRig.root.position.set(0, sim.crashRollRad * 0.14 + driveEngineVibe, sim.lateralM);
           vehicleRig.root.rotation.y = sim.headingRad * 0.45;
           vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad * 0.5);
-          vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+          vehicleRig.pitchPivot.rotation.z = driveEffPitch;
           vehicleRig.steeringPivot.rotation.y = 0;
           vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
           vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
