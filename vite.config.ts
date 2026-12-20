@@ -79,6 +79,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/auth\//],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,woff,woff2,mp3,json}'],
+          globIgnores: ['**/assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
