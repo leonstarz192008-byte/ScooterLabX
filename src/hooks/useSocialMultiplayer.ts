@@ -325,13 +325,18 @@ export function useSocialMultiplayer({
   const topSpeedRef = useRef(metrics.theoreticalTopSpeedKmh);
   const activityRef = useRef(activity);
   const setupRef = useRef(setup);
+  const hasProfileRef = useRef(Boolean(profile));
+  const activeRoomCodeRef = useRef<string | null>(activeRoomCode);
   const lastPresenceWriteRef = useRef(0);
+  const lastPresenceKeyRef = useRef('');
 
   vehicleNameRef.current = `${vehicle.brand} ${vehicle.model}`;
   peakPsRef.current = metrics.peakPs;
   topSpeedRef.current = metrics.theoreticalTopSpeedKmh;
   activityRef.current = activity;
   setupRef.current = setup;
+  hasProfileRef.current = Boolean(profile);
+  activeRoomCodeRef.current = activeRoomCode;
 
   // Periodic local clock tick so online/offline badges expire accurately without extra reads
   useEffect(() => {
@@ -373,7 +378,27 @@ export function useSocialMultiplayer({
       ref,
       (snap) => {
         if (snap.exists()) {
-          setProfile(parseProfile(snap.data() as Record<string, unknown>));
+          const next = parseProfile(snap.data() as Record<string, unknown>);
+          setProfile((prev) => {
+            if (
+              prev &&
+              prev.uid === next.uid &&
+              prev.username === next.username &&
+              prev.usernameLower === next.usernameLower &&
+              prev.displayName === next.displayName &&
+              prev.avatarColor === next.avatarColor &&
+              prev.photoUrl === next.photoUrl &&
+              prev.status === next.status &&
+              prev.activity === next.activity &&
+              prev.vehicleName === next.vehicleName &&
+              prev.peakPs === next.peakPs &&
+              prev.topSpeedKmh === next.topSpeedKmh &&
+              prev.lastSeenAtMs === next.lastSeenAtMs
+            ) {
+              return prev;
+            }
+            return next;
+          });
         } else {
           setProfile(null);
         }
@@ -387,17 +412,17 @@ export function useSocialMultiplayer({
     return unsub;
   }, [currentUid]);
 
-  // Write live presence heartbeat on activity change or every 90s (quota-friendly)
+  // Write live presence heartbeat on activity change or every 90s (quota-friendly, stable ref)
   const writePresence = useCallback(
     async (status: 'online' | 'offline', force = false) => {
-      if (!currentUid || !profile) return;
+      if (!currentUid || !hasProfileRef.current) return;
       const now = Date.now();
       if (!force && now - lastPresenceWriteRef.current < PRESENCE_HEARTBEAT_MS) return;
       lastPresenceWriteRef.current = now;
       try {
         await updateDoc(doc(db, 'socialProfiles', currentUid), {
           status,
-          activity: activeRoomCode ? 'drag' : activityRef.current,
+          activity: activeRoomCodeRef.current ? 'drag' : activityRef.current,
           vehicleName: vehicleNameRef.current.slice(0, 64),
           peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
           topSpeedKmh: Number(Math.min(260, Math.max(0, topSpeedRef.current)).toFixed(0)),
@@ -408,12 +433,21 @@ export function useSocialMultiplayer({
         console.warn('Presence update skipped:', err instanceof Error ? err.message : String(err));
       }
     },
-    [currentUid, profile, activeRoomCode]
+    [currentUid]
   );
 
+  const profileUid = profile?.uid ?? null;
+
   useEffect(() => {
-    if (!currentUid || !profile) return;
-    void writePresence('online', true);
+    if (!currentUid || !profileUid) {
+      lastPresenceKeyRef.current = '';
+      return;
+    }
+    const nextKey = `${currentUid}:${profileUid}:${activeRoomCode ? 'drag' : activity}`;
+    if (lastPresenceKeyRef.current !== nextKey) {
+      lastPresenceKeyRef.current = nextKey;
+      void writePresence('online', true);
+    }
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void writePresence('online', true);
@@ -434,7 +468,7 @@ export function useSocialMultiplayer({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [currentUid, profile?.uid, activity, activeRoomCode, writePresence]);
+  }, [currentUid, profileUid, activity, activeRoomCode, writePresence]);
 
   // Subscribe to friendships
   useEffect(() => {
@@ -468,7 +502,7 @@ export function useSocialMultiplayer({
   // Hydrate live presence profiles of friends
   useEffect(() => {
     if (!currentUid || rawFriendships.length === 0) {
-      setFriendProfiles({});
+      setFriendProfiles((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       return;
     }
     const unsubs = rawFriendships.map((f) =>

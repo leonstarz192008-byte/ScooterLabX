@@ -117,8 +117,12 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
 
   const publishRef = useRef(onPublishTelemetry);
   const finalizeRef = useRef(onFinalizeRace);
+  const oppRemoteRef = useRef(oppRemoteState);
+  const ownMetaRef = useRef(ownMeta);
   publishRef.current = onPublishTelemetry;
   finalizeRef.current = onFinalizeRace;
+  oppRemoteRef.current = oppRemoteState;
+  ownMetaRef.current = ownMeta;
 
   // Reset local simulation when a new countdown begins
   useEffect(() => {
@@ -222,6 +226,7 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
+      const oppState = oppRemoteRef.current;
 
       const wallNow = Date.now();
       const msToGreen = room.startAtMs > 0 ? room.startAtMs - wallNow : 99999;
@@ -247,7 +252,7 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
       }
 
       // Smoothly interpolate opponent distance between 350ms Firestore updates
-      remoteTargetDist = oppRemoteState.distanceM || remoteTargetDist;
+      remoteTargetDist = oppState.distanceM || remoteTargetDist;
       oppDistDisplayRef.current += (remoteTargetDist - oppDistDisplayRef.current) * Math.min(1, dt * 8);
 
       // Step player's real engine physics once Green light hits
@@ -324,10 +329,11 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
       if (
         room.status !== 'finished' &&
         (finishedRef.current || falseStartRef.current) &&
-        (oppRemoteState.finished || oppRemoteState.falseStart) &&
+        (oppState.finished || oppState.falseStart) &&
         !finalizedRef.current
       ) {
         finalizedRef.current = true;
+        const meta = ownMetaRef.current;
         const ownFinal: RaceLaneTelemetry = falseStartRef.current
           ? {
               distanceM: 0,
@@ -345,11 +351,11 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
               speedKmh: Number(msToKmh(simRef.current.speedMs).toFixed(1)),
               rpm: Math.round(simRef.current.rpm),
               gear: simRef.current.gear,
-              reactionMs: ownMeta.reactionMs || reactionMsRef.current || 0,
+              reactionMs: meta.reactionMs || reactionMsRef.current || 0,
               falseStart: false,
               finished: true,
-              elapsedS: ownMeta.elapsedS,
-              topSpeedKmh: ownMeta.topSpeedKmh,
+              elapsedS: meta.elapsedS,
+              topSpeedKmh: meta.topSpeedKmh,
             };
         void finalizeRef.current(ownFinal);
       }
@@ -365,7 +371,7 @@ export const DragRaceTrack: React.FC<DragRaceTrackProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [room.startAtMs, room.status, room.trackDistanceM, oppRemoteState.distanceM, oppRemoteState.finished, oppRemoteState.falseStart, ownMeta.elapsedS, ownMeta.reactionMs, ownMeta.topSpeedKmh]);
+  }, [room.startAtMs, room.status, room.trackDistanceM]);
 
   const ownPct = Math.min(100, Math.max(0, (ownSim.distanceM / room.trackDistanceM) * 100));
   const oppPct = Math.min(100, Math.max(0, (oppDisplayDist / room.trackDistanceM) * 100));
