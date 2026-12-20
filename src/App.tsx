@@ -45,7 +45,7 @@ import {
   saveBuildToStorage,
 } from './storage/savedBuilds';
 import { parseGlbFromBytes } from './three/customModelLoader';
-import { ScooterViewport } from './three/ScooterViewport';
+import { OnlineRaceVisualState, ScooterViewport } from './three/ScooterViewport';
 import {
   AudioStatusInfo,
   CameraPreset,
@@ -129,6 +129,22 @@ export default function App() {
     setup,
     metrics,
   });
+
+  const onlineRaceRef = useRef<OnlineRaceVisualState | null>(null);
+  const onlineRaceActive = Boolean(
+    multiplayerOpen &&
+      social.isAuthenticatedUser &&
+      social.profile &&
+      social.activeRoom &&
+      (social.activeRoom.status === 'countdown' ||
+        social.activeRoom.status === 'racing' ||
+        social.activeRoom.status === 'finished')
+  );
+  useEffect(() => {
+    if (!onlineRaceActive) {
+      onlineRaceRef.current = null;
+    }
+  }, [onlineRaceActive]);
 
   // Audio state synced truthfully with AudioContext
   const [audioStatus, setAudioStatus] = useState<AudioStatusInfo>(() => engineSound.getStatusInfo());
@@ -255,7 +271,19 @@ export default function App() {
       const p = paramsRef.current;
       const m = metricsRef.current;
 
-      if (mode === 'drive') {
+      if (onlineRaceRef.current?.active) {
+        const raceSim = simStateRef.current;
+        engineSound.update({
+          rpm: raceSim.rpm,
+          idleRpm: p.idleRpm,
+          revLimitRpm: p.revLimitRpm,
+          throttle: raceSim.throttleSmooth,
+          load: raceSim.load,
+          displacementCc: p.displacementCc,
+          exhaustResonance: p.exhaustResonance,
+          soundTimbre: p.soundTimbre,
+        });
+      } else if (mode === 'drive') {
         const isChase = driveModeRef.current === 'chase';
         const rawInputs = inputsRef.current;
         const effectiveInputs: SimInputs =
@@ -399,7 +427,7 @@ export default function App() {
         return;
       }
 
-      if (viewModeRef.current !== 'drive') return;
+      if (onlineRaceRef.current?.active || viewModeRef.current !== 'drive') return;
 
       if (code === 'KeyW' || code === 'ArrowUp') {
         e.preventDefault();
@@ -669,9 +697,12 @@ export default function App() {
         dynoActiveRef={dynoActiveRef}
         dynoRpmRef={dynoRpmRef}
         dynoSpeedMsRef={dynoSpeedMsRef}
+        onlineRaceActive={onlineRaceActive}
+        onlineRaceRef={onlineRaceRef}
       />
 
       {/* Top 3-zone header bar (clean, single-line, zero subtitle clutter) */}
+      {!onlineRaceActive && (
       <header className="safe-header fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 pb-1.5 sm:pb-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
         {/* Zone 1: Brand wordmark (5x tap opens Mod Menu key dialog) + compact live player count */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
@@ -834,6 +865,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Sound control popover */}
       <SoundPopover
@@ -865,12 +897,12 @@ export default function App() {
       <MusicMiniBar
         viewMode={viewMode}
         musicState={musicState}
-        panelOpen={musicOpen || multiplayerOpen}
+        panelOpen={musicOpen || multiplayerOpen || onlineRaceActive}
         onOpenPanel={() => setMusicOpen(true)}
       />
 
       {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
-      {viewMode !== 'drive' && (
+      {!onlineRaceActive && viewMode !== 'drive' && (
         <div className="safe-top-overlay fixed left-4 sm:left-6 z-10 pointer-events-none max-w-[360px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
           <h1 className="font-display font-bold text-lg sm:text-xl text-white leading-tight">
             {vehicle.brand} {vehicle.model}
@@ -883,6 +915,7 @@ export default function App() {
       )}
 
       {/* Collapsible bottom dock (Garage / Tuning / Prüfstand) */}
+      {!onlineRaceActive && (
       <ControlDock
         viewMode={viewMode}
         vehicle={vehicle}
@@ -922,6 +955,7 @@ export default function App() {
         onUploadCustomModelFile={handleUploadCustomModelFile}
         onDeleteCustomModel={handleDeleteCustomModel}
       />
+      )}
 
       <CommunityModal
         open={communityOpen}
@@ -939,6 +973,8 @@ export default function App() {
         initialTab={multiplayerTab}
         onClose={() => setMultiplayerOpen(false)}
         social={social}
+        onlineRaceRef={onlineRaceRef}
+        simStateRef={simStateRef}
       />
 
       <ModMenuModal
@@ -956,7 +992,7 @@ export default function App() {
       />
 
       {/* Live Driving Simulation HUD & Galaxy S22 Touch Controls */}
-      {viewMode === 'drive' && (
+      {!onlineRaceActive && viewMode === 'drive' && (
         <DriveHud
           vehicle={vehicle}
           metrics={metrics}

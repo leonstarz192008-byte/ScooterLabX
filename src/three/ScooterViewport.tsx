@@ -18,6 +18,23 @@ import { createProceduralTextures, ProceduralTextureSet } from './proceduralText
 import { buildVehicleRig, BuiltVehicleRig } from './vehicleBuilder';
 import { createTuningWorkshopEnvironment } from './workshopEnv';
 
+export type OnlineRaceCameraMode = 'behind' | 'side';
+
+export interface OnlineRaceVisualState {
+  active: boolean;
+  opponentSetup: TuningSetup | null;
+  ownDistanceM: number;
+  opponentDistanceM: number;
+  opponentSpeedMs: number;
+  opponentWheelieRad: number;
+  trackDistanceM: number;
+  treeStage: 'wait' | 'red1' | 'red2' | 'yellow' | 'green';
+  status: 'countdown' | 'racing' | 'finished';
+  ownFalseStart: boolean;
+  opponentFalseStart: boolean;
+  cameraMode: OnlineRaceCameraMode;
+}
+
 interface ScooterViewportProps {
   setup: TuningSetup;
   viewMode: ViewMode;
@@ -31,6 +48,8 @@ interface ScooterViewportProps {
   dynoActiveRef: React.MutableRefObject<boolean>;
   dynoRpmRef: React.MutableRefObject<number>;
   dynoSpeedMsRef: React.MutableRefObject<number>;
+  onlineRaceActive?: boolean;
+  onlineRaceRef?: React.MutableRefObject<OnlineRaceVisualState | null>;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -60,6 +79,8 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
   dynoActiveRef,
   dynoRpmRef,
   dynoSpeedMsRef,
+  onlineRaceActive = false,
+  onlineRaceRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -320,6 +341,239 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     trackGroup.visible = false;
     scene.add(trackGroup);
 
+    // ================= 3D ONLINE DRAG RACE PROPS (START TREE + FINISH ARCH + LANES) =================
+    const makeBannerTexture = (
+      label: string,
+      accentColor: string,
+      bgHex: string,
+      checkered = false
+    ): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = bgHex;
+        ctx.fillRect(0, 0, 512, 128);
+        if (checkered) {
+          const sq = 22;
+          for (let y = 0; y < 128; y += sq) {
+            for (let x = 0; x < 64; x += sq) {
+              ctx.fillStyle = ((x / sq + y / sq) | 0) % 2 === 0 ? '#f8fafc' : '#0b0e14';
+              ctx.fillRect(x, y, sq, sq);
+              ctx.fillRect(512 - 64 + x, y, sq, sq);
+            }
+          }
+        }
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(0, 0, 512, 10);
+        ctx.fillRect(0, 118, 512, 10);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 58px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 256, 66);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const makeCheckerStripTexture = (cols: number, rows: number): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        const cw = c.width / cols;
+        const ch = c.height / rows;
+        for (let r = 0; r < rows; r++) {
+          for (let col = 0; col < cols; col++) {
+            ctx.fillStyle = (r + col) % 2 === 0 ? '#f8fafc' : '#0b0e14';
+            ctx.fillRect(col * cw, r * ch, cw, ch);
+          }
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    const dragRacePropsGroup = new THREE.Group();
+    const raceSteelMat = new THREE.MeshStandardMaterial({
+      color: '#202634',
+      metalness: 0.78,
+      roughness: 0.34,
+    });
+    const raceLineMat = new THREE.MeshStandardMaterial({
+      color: '#e2e8f0',
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    const raceNeonPurpleMat = new THREE.MeshStandardMaterial({
+      color: '#a855f7',
+      emissive: '#9333ea',
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    });
+
+    // Outer painted lane boundary lines
+    for (const zEdge of [-3.15, 3.15]) {
+      const edgeLine = new THREE.Mesh(new THREE.BoxGeometry(220, 0.008, 0.12), raceLineMat);
+      edgeLine.position.set(80, 0.006, zEdge);
+      dragRacePropsGroup.add(edgeLine);
+    }
+
+    // Center dashed lane divider (scrolls smoothly with ownDistanceM)
+    const dashCount = 34;
+    const dashGeo = new THREE.BoxGeometry(2.1, 0.008, 0.12);
+    const dashInst = new THREE.InstancedMesh(dashGeo, raceLineMat, dashCount);
+    dashInst.frustumCulled = false;
+    dragRacePropsGroup.add(dashInst);
+    const updateRaceLaneDashes = (distanceM: number) => {
+      const span = dashCount * 6;
+      for (let i = 0; i < dashCount; i++) {
+        const base = ((i * 6) - distanceM) % span;
+        const x = base < -18 ? base + span : base;
+        dummy.position.set(x, 0.006, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        dashInst.setMatrixAt(i, dummy.matrix);
+      }
+      dashInst.instanceMatrix.needsUpdate = true;
+    };
+    updateRaceLaneDashes(0);
+
+    // 3D Start Gantry + Christmas Tree
+    const startGantryGroup = new THREE.Group();
+    const startLineStrip = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.012, 6.3), raceLineMat);
+    startLineStrip.position.set(-0.6, 0.009, 0);
+    startGantryGroup.add(startLineStrip);
+
+    // Subtle glowing lane boxes behind start line
+    const lane1Accent = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 0.007, 0.08),
+      new THREE.MeshBasicMaterial({ color: '#a855f7' })
+    );
+    lane1Accent.position.set(-1.6, 0.007, -2.5);
+    const lane1AccentR = lane1Accent.clone();
+    lane1AccentR.position.z = -0.8;
+    const lane2Accent = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 0.007, 0.08),
+      new THREE.MeshBasicMaterial({ color: '#22d3ee' })
+    );
+    lane2Accent.position.set(-1.6, 0.007, 0.8);
+    const lane2AccentR = lane2Accent.clone();
+    lane2AccentR.position.z = 2.5;
+    startGantryGroup.add(lane1Accent, lane1AccentR, lane2Accent, lane2AccentR);
+
+    for (const side of [-1, 1]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.32, 4.4, 0.32), raceSteelMat);
+      col.position.set(0.9, 2.2, side * 4.15);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.2, 0.68), raceSteelMat);
+      base.position.set(0.9, 0.1, side * 4.15);
+      startGantryGroup.add(col, base);
+    }
+    const startBeam = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.56, 8.8), raceSteelMat);
+    startBeam.position.set(0.9, 4.3, 0);
+    startGantryGroup.add(startBeam);
+
+    const startBannerTex = makeBannerTexture('START', '#f97316', '#0f1219');
+    const startBannerMat = new THREE.MeshBasicMaterial({ map: startBannerTex });
+    const startBanner = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 1.1), startBannerMat);
+    startBanner.position.set(0.68, 4.3, 0);
+    startBanner.rotation.y = -Math.PI / 2;
+    startGantryGroup.add(startBanner);
+
+    // Overhead beam accent strips
+    const startAccentTop = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 8.6), raceNeonPurpleMat);
+    startAccentTop.position.set(0.69, 4.62, 0);
+    startGantryGroup.add(startAccentTop);
+
+    // Central 3D Christmas Tree standing between both lanes (z = 0)
+    const treePost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.45, 0.14), raceSteelMat);
+    treePost.position.set(2.25, 1.225, 0);
+    const treeHousing = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 1.48, 0.42),
+      new THREE.MeshStandardMaterial({ color: '#0f1117', metalness: 0.55, roughness: 0.4 })
+    );
+    treeHousing.position.set(2.25, 1.85, 0);
+    startGantryGroup.add(treePost, treeHousing);
+
+    const makeTreeLampMat = (hex: string) =>
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: hex,
+        emissiveIntensity: 0.06,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+
+    const lampRed1Mat = makeTreeLampMat('#f43f5e');
+    const lampRed2Mat = makeTreeLampMat('#f43f5e');
+    const lampYellowMat = makeTreeLampMat('#fbbf24');
+    const lampGreenMat = makeTreeLampMat('#34d399');
+    const treeLampGeo = new THREE.CylinderGeometry(0.115, 0.115, 0.34, 18);
+    treeLampGeo.rotateZ(Math.PI / 2);
+
+    const lampEntries: Array<{ y: number; mat: THREE.MeshStandardMaterial }> = [
+      { y: 2.34, mat: lampRed1Mat },
+      { y: 2.02, mat: lampRed2Mat },
+      { y: 1.7, mat: lampYellowMat },
+      { y: 1.38, mat: lampGreenMat },
+    ];
+    for (const entry of lampEntries) {
+      const bulb = new THREE.Mesh(treeLampGeo, entry.mat);
+      bulb.position.set(2.22, entry.y, 0);
+      startGantryGroup.add(bulb);
+    }
+
+    const treeGlowLight = new THREE.PointLight('#f43f5e', 0, 12, 2);
+    treeGlowLight.position.set(1.5, 1.85, 0);
+    startGantryGroup.add(treeGlowLight);
+
+    dragRacePropsGroup.add(startGantryGroup);
+
+    // 3D Finish Line Arch & Checkered Strip
+    const finishArchGroup = new THREE.Group();
+    const checkerStripTex = makeCheckerStripTexture(3, 18);
+    const finishStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1, 6.3),
+      new THREE.MeshBasicMaterial({ map: checkerStripTex })
+    );
+    finishStrip.rotation.x = -Math.PI / 2;
+    finishStrip.position.set(0, 0.011, 0);
+    finishArchGroup.add(finishStrip);
+
+    for (const side of [-1, 1]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.36, 4.9, 0.36), raceSteelMat);
+      col.position.set(0, 2.45, side * 4.3);
+      const colTrim = new THREE.Mesh(new THREE.BoxGeometry(0.08, 4.8, 0.08), raceNeonPurpleMat);
+      colTrim.position.set(-0.2, 2.4, side * 4.15);
+      finishArchGroup.add(col, colTrim);
+    }
+    const finishBeam = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.72, 9.1), raceSteelMat);
+    finishBeam.position.set(0, 4.75, 0);
+    finishArchGroup.add(finishBeam);
+
+    const finishBannerTex = makeBannerTexture('ZIEL', '#a855f7', '#0d0917', true);
+    const finishBannerMat = new THREE.MeshBasicMaterial({ map: finishBannerTex });
+    const finishBanner = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 1.32), finishBannerMat);
+    finishBanner.position.set(-0.25, 4.75, 0);
+    finishBanner.rotation.y = -Math.PI / 2;
+    finishArchGroup.add(finishBanner);
+
+    const finishAccent = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 9.0), raceNeonPurpleMat);
+    finishAccent.position.set(-0.24, 5.14, 0);
+    finishArchGroup.add(finishAccent);
+
+    dragRacePropsGroup.add(finishArchGroup);
+    dragRacePropsGroup.visible = false;
+    scene.add(dragRacePropsGroup);
+
     // ================= ENVIRONMENT 4: 3D CITY FREE-ROAM ARENA =================
     const cityEnv = createCityChaseEnvironment(textures);
     cityEnv.group.visible = false;
@@ -338,6 +592,36 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     shadowDisc.rotation.x = -Math.PI / 2;
     shadowDisc.position.set(0.62, 0.008, 0);
     scene.add(shadowDisc);
+
+    // Contact shadow plane directly under opponent scooter during 3D online drag race
+    const opponentShadowDisc = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.3, 1.05),
+      new THREE.MeshBasicMaterial({
+        map: textures.contactShadow,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.72,
+      })
+    );
+    opponentShadowDisc.rotation.x = -Math.PI / 2;
+    opponentShadowDisc.position.set(0.62, 0.008, 1.65);
+    opponentShadowDisc.visible = false;
+    scene.add(opponentShadowDisc);
+
+    // Opponent 3D vehicle rig (created lazily when online race starts)
+    let opponentRig: BuiltVehicleRig | null = null;
+    let opponentSetupKey = '';
+    let opponentWheelRad = 0;
+
+    const clearOpponentRig = () => {
+      if (opponentRig) {
+        scene.remove(opponentRig.root);
+        opponentRig.dispose();
+        opponentRig = null;
+        opponentSetupKey = '';
+      }
+      opponentShadowDisc.visible = false;
+    };
 
     // Soft wispy 2-stroke exhaust smoke puffs (using radial gradient texture)
     const smokeCount = 18;
@@ -447,7 +731,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       camTransitionActive = false;
     });
     controls.addEventListener('change', () => {
-      if (viewModeRef.current !== 'drive') requestRender();
+      if (viewModeRef.current !== 'drive' && !onlineRaceRef?.current?.active) requestRender();
     });
 
     // Resize observer
@@ -492,6 +776,8 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     }
 
     let wasDrive = false;
+    let wasOnlineRace = false;
+    let prevOnlineCamMode: OnlineRaceCameraMode = 'behind';
     let prevDriveMode: DriveMode = driveModeRef.current;
     let prevDriveLateralM = 0;
     let userOrbitingChaseUntil = 0;
@@ -509,81 +795,87 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       const mode = viewModeRef.current;
       const dMode = driveModeRef.current;
       const sim = simStateRef.current;
-      const isDrive = mode === 'drive';
+      const online = onlineRaceRef?.current ?? null;
+      const isOnlineRace = Boolean(online?.active);
+      const isDrive = !isOnlineRace && mode === 'drive';
       const isChaseDrive = isDrive && dMode === 'chase';
-      const isDyno = mode === 'dyno';
+      const isDyno = !isOnlineRace && mode === 'dyno';
 
-      workshopEnv.group.visible = mode === 'garage' || mode === 'tuning' || isDyno;
-      workshopEnv.turntableGroup.visible = mode === 'garage' || mode === 'tuning';
+      workshopEnv.group.visible = !isOnlineRace && (mode === 'garage' || mode === 'tuning' || isDyno);
+      workshopEnv.turntableGroup.visible = !isOnlineRace && (mode === 'garage' || mode === 'tuning');
       dynoGroup.visible = isDyno;
-      trackGroup.visible = isDrive && !isChaseDrive;
+      trackGroup.visible = isOnlineRace || (isDrive && !isChaseDrive);
+      dragRacePropsGroup.visible = isOnlineRace;
       cityEnv.group.visible = isChaseDrive;
       controls.enabled = true;
 
-      if (isDrive) {
+      if (isOnlineRace && online) {
         scene.background = new THREE.Color('#131b26');
-        scene.fog = new THREE.Fog('#131b26', isChaseDrive ? 32 : 24, isChaseDrive ? 155 : 120);
-        controls.maxDistance = isChaseDrive ? 13 : 9.5;
-        controls.minDistance = 1.15;
-        if (!wasDrive || prevDriveMode !== dMode) {
-          wasDrive = true;
-          prevDriveMode = dMode;
-          prevDriveLateralM = sim.lateralM;
-          const isPortrait = camera.aspect < 0.85;
-          if (isChaseDrive) {
-            const back = isPortrait ? 5.2 : 4.2;
-            const fwd = new THREE.Vector3(Math.cos(sim.worldHeadingRad), 0, -Math.sin(sim.worldHeadingRad));
-            controls.target.set(
-              sim.worldX + fwd.x * 1.4,
-              0.68,
-              sim.worldZ + fwd.z * 1.4
-            );
-            camera.position.set(
-              sim.worldX - fwd.x * back,
-              isPortrait ? 2.15 : 1.78,
-              sim.worldZ - fwd.z * back
-            );
+        scene.fog = new THREE.Fog('#131b26', 32, 165);
+        controls.maxDistance = 14;
+        controls.minDistance = 1.6;
+
+        const isPortrait = camera.aspect < 0.85;
+        if (!wasOnlineRace || prevOnlineCamMode !== online.cameraMode) {
+          wasOnlineRace = true;
+          wasDrive = false;
+          prevOnlineCamMode = online.cameraMode;
+          if (online.cameraMode === 'side') {
+            controls.target.set(1.5, 0.62, 0.0);
+            camera.position.set(1.5, isPortrait ? 2.2 : 1.75, isPortrait ? -8.6 : -6.6);
           } else {
-            const backDist = isPortrait ? 4.5 : 3.35;
-            const sideOffset = isPortrait ? 0.3 : 0.72;
-            controls.target.set(0.85, 0.52, sim.lateralM);
-            camera.position.set(-backDist, isPortrait ? 1.62 : 1.48, sim.lateralM + sideOffset);
+            controls.target.set(3.2, 0.56, 0.0);
+            camera.position.set(isPortrait ? -5.8 : -4.4, isPortrait ? 2.35 : 1.95, isPortrait ? 0.0 : -0.15);
           }
-          camera.fov = isChaseDrive ? 48 : 44;
+          camera.fov = isPortrait ? 52 : 46;
           camera.updateProjectionMatrix();
           controls.update();
           camTransitionActive = false;
         }
-      } else {
-        scene.background = new THREE.Color('#101319');
-        scene.fog = new THREE.Fog('#101319', 14, 72);
-        controls.maxDistance = 5.2;
-        controls.minDistance = 1.05;
-        if (wasDrive) {
-          wasDrive = false;
-          const pose = getPresetPose(cameraPresetRef.current);
-          desiredCamPos.copy(pose.pos);
-          desiredTarget.copy(pose.target);
-          camTransitionActive = true;
-        }
-      }
 
-      // Smooth camera transition (Garage / Tuning / Dyno presets)
-      if (camTransitionActive && !isDrive) {
-        const k = 1 - Math.exp(-7 * dt);
-        camera.position.lerp(desiredCamPos, k);
-        controls.target.lerp(desiredTarget, k);
-        if (camera.position.distanceTo(desiredCamPos) < 0.015) {
-          camTransitionActive = false;
-        }
-      }
+        // Scroll road, trackside props & lane center dashes with player's real race distance
+        textures.asphaltMap.offset.y = -(online.ownDistanceM * 0.14);
+        textures.asphaltBump.offset.y = -(online.ownDistanceM * 0.14);
+        updateTrackProps(online.ownDistanceM);
+        updateRaceLaneDashes(online.ownDistanceM);
 
-      if (isChaseDrive) {
-        vehicleRig.root.position.set(sim.worldX, sim.crashRollRad * 0.14, sim.worldZ);
-        vehicleRig.root.rotation.y = sim.worldHeadingRad;
-        vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad);
+        // Position 3D starting gantry & finish line arch relative to player scooter at x = 0
+        startGantryGroup.position.set(1.6 - online.ownDistanceM, 0, 0);
+        startGantryGroup.visible = online.ownDistanceM < 45;
+
+        const finishX = online.trackDistanceM - online.ownDistanceM;
+        finishArchGroup.position.set(finishX, 0, 0);
+        finishArchGroup.visible = finishX > -60 && finishX < 210;
+
+        // Drive 3D Christmas Tree lamp emissive intensities
+        const stage = online.treeStage;
+        const r1On = stage === 'red1' || stage === 'red2';
+        const r2On = stage === 'red2';
+        const yOn = stage === 'yellow';
+        const gOn = stage === 'green';
+        lampRed1Mat.emissiveIntensity = r1On ? 3.8 : 0.06;
+        lampRed2Mat.emissiveIntensity = r2On ? 3.8 : 0.06;
+        lampYellowMat.emissiveIntensity = yOn ? 3.8 : 0.06;
+        lampGreenMat.emissiveIntensity = gOn ? 4.2 : 0.06;
+        if (gOn) {
+          treeGlowLight.color.set('#34d399');
+          treeGlowLight.intensity = 4.2;
+        } else if (yOn) {
+          treeGlowLight.color.set('#fbbf24');
+          treeGlowLight.intensity = 3.4;
+        } else if (r1On || r2On) {
+          treeGlowLight.color.set('#f43f5e');
+          treeGlowLight.intensity = 3.2;
+        } else {
+          treeGlowLight.intensity = 0;
+        }
+
+        // Player scooter on Lane 1 (z = -1.65)
+        vehicleRig.root.position.set(0, 0, -1.65);
+        vehicleRig.root.rotation.y = 0;
+        vehicleRig.root.rotation.x = 0;
         vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
-        vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
+        vehicleRig.steeringPivot.rotation.y = 0;
         vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
         vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
 
@@ -592,132 +884,259 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
         if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
 
-        shadowDisc.position.set(
-          sim.worldX + Math.cos(sim.worldHeadingRad) * 0.62,
-          0.008,
-          sim.worldZ - Math.sin(sim.worldHeadingRad) * 0.62
-        );
-        shadowDisc.rotation.z = sim.worldHeadingRad;
+        shadowDisc.position.set(0.62, 0.008, -1.65);
+        shadowDisc.rotation.z = 0;
         shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
 
+        // Build/sync opponent's real 3D scooter rig on Lane 2 (z = +1.65)
+        if (online.opponentSetup) {
+          const nextKey = JSON.stringify(online.opponentSetup);
+          if (nextKey !== opponentSetupKey) {
+            clearOpponentRig();
+            opponentRig = buildVehicleRig(online.opponentSetup, textures, 'solid');
+            scene.add(opponentRig.root);
+            opponentSetupKey = nextKey;
+            opponentWheelRad = 0;
+          }
+          if (opponentRig) {
+            const relX = THREE.MathUtils.clamp(online.opponentDistanceM - online.ownDistanceM, -55, 85);
+            opponentWheelRad += (online.opponentSpeedMs / 0.255) * dt;
+            opponentRig.root.visible = true;
+            opponentRig.root.position.set(relX, 0, 1.65);
+            opponentRig.root.rotation.y = 0;
+            opponentRig.root.rotation.x = 0;
+            opponentRig.pitchPivot.rotation.z = online.opponentWheelieRad;
+            opponentRig.frontWheelSpin.rotation.z = -opponentWheelRad;
+            opponentRig.rearWheelSpin.rotation.z = -opponentWheelRad;
+            if (opponentRig.crankSpin && online.opponentSpeedMs > 0.2) {
+              opponentRig.crankSpin.rotation.z -= (online.opponentSpeedMs * 1.4) * dt;
+            }
+            opponentShadowDisc.visible = true;
+            opponentShadowDisc.position.set(relX + 0.62, 0.008, 1.65);
+            opponentShadowDisc.scale.set(1 - online.opponentWheelieRad * 0.22, 1, 1);
+          }
+        } else {
+          clearOpponentRig();
+        }
+
+        // Dynamic speed FOV sensation
         const speedKmh = sim.speedMs * 3.6;
-        const targetFov = 48 + Math.min(18, speedKmh * 0.11);
+        const baseFov = isPortrait ? 52 : 46;
+        const targetFov = baseFov + Math.min(15, speedKmh * 0.1);
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
         camera.updateProjectionMatrix();
+        controls.update();
+      } else {
+        if (wasOnlineRace) {
+          wasOnlineRace = false;
+          clearOpponentRig();
+          if (!isDrive) {
+            const pose = getPresetPose(cameraPresetRef.current);
+            desiredCamPos.copy(pose.pos);
+            desiredTarget.copy(pose.target);
+            camTransitionActive = true;
+          }
+        }
 
-        // Smooth behind-the-bike chase camera unless user is dragging camera freely
-        if (performance.now() > userOrbitingChaseUntil) {
-          const isPortrait = camera.aspect < 0.85;
-          const followDist = isPortrait ? 5.2 : 4.25;
-          const followH = isPortrait ? 2.15 : 1.76;
-          const fwdX = Math.cos(sim.worldHeadingRad);
-          const fwdZ = -Math.sin(sim.worldHeadingRad);
-          const desiredCamX = sim.worldX - fwdX * followDist;
-          const desiredCamZ = sim.worldZ - fwdZ * followDist;
-          const camFollowK = 1 - Math.exp(-6.5 * dt);
-          camera.position.x += (desiredCamX - camera.position.x) * camFollowK;
-          camera.position.y += (followH - camera.position.y) * camFollowK;
-          camera.position.z += (desiredCamZ - camera.position.z) * camFollowK;
-          controls.target.set(
-            sim.worldX + fwdX * 1.4,
-            0.68 + sim.wheelieAngleRad * 0.22,
-            sim.worldZ + fwdZ * 1.4
+        if (isDrive) {
+          scene.background = new THREE.Color('#131b26');
+          scene.fog = new THREE.Fog('#131b26', isChaseDrive ? 32 : 24, isChaseDrive ? 155 : 120);
+          controls.maxDistance = isChaseDrive ? 13 : 9.5;
+          controls.minDistance = 1.15;
+          if (!wasDrive || prevDriveMode !== dMode) {
+            wasDrive = true;
+            prevDriveMode = dMode;
+            prevDriveLateralM = sim.lateralM;
+            const isPortrait = camera.aspect < 0.85;
+            if (isChaseDrive) {
+              const back = isPortrait ? 5.2 : 4.2;
+              const fwd = new THREE.Vector3(Math.cos(sim.worldHeadingRad), 0, -Math.sin(sim.worldHeadingRad));
+              controls.target.set(
+                sim.worldX + fwd.x * 1.4,
+                0.68,
+                sim.worldZ + fwd.z * 1.4
+              );
+              camera.position.set(
+                sim.worldX - fwd.x * back,
+                isPortrait ? 2.15 : 1.78,
+                sim.worldZ - fwd.z * back
+              );
+            } else {
+              const backDist = isPortrait ? 4.5 : 3.35;
+              const sideOffset = isPortrait ? 0.3 : 0.72;
+              controls.target.set(0.85, 0.52, sim.lateralM);
+              camera.position.set(-backDist, isPortrait ? 1.62 : 1.48, sim.lateralM + sideOffset);
+            }
+            camera.fov = isChaseDrive ? 48 : 44;
+            camera.updateProjectionMatrix();
+            controls.update();
+            camTransitionActive = false;
+          }
+        } else {
+          scene.background = new THREE.Color('#101319');
+          scene.fog = new THREE.Fog('#101319', 14, 72);
+          controls.maxDistance = 5.2;
+          controls.minDistance = 1.05;
+          if (wasDrive) {
+            wasDrive = false;
+            const pose = getPresetPose(cameraPresetRef.current);
+            desiredCamPos.copy(pose.pos);
+            desiredTarget.copy(pose.target);
+            camTransitionActive = true;
+          }
+        }
+
+        // Smooth camera transition (Garage / Tuning / Dyno presets)
+        if (camTransitionActive && !isDrive) {
+          const k = 1 - Math.exp(-7 * dt);
+          camera.position.lerp(desiredCamPos, k);
+          controls.target.lerp(desiredTarget, k);
+          if (camera.position.distanceTo(desiredCamPos) < 0.015) {
+            camTransitionActive = false;
+          }
+        }
+
+        if (isChaseDrive) {
+          vehicleRig.root.position.set(sim.worldX, sim.crashRollRad * 0.14, sim.worldZ);
+          vehicleRig.root.rotation.y = sim.worldHeadingRad;
+          vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad);
+          vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+          vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
+          vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
+          vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+          const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
+          if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
+          if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
+          if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
+
+          shadowDisc.position.set(
+            sim.worldX + Math.cos(sim.worldHeadingRad) * 0.62,
+            0.008,
+            sim.worldZ - Math.sin(sim.worldHeadingRad) * 0.62
           );
-        }
-        controls.update();
-      } else if (isDrive) {
-        // Dynamic road texture scrolling tied directly to exact vehicle distance!
-        textures.asphaltMap.offset.y = -(sim.distanceM * 0.14);
-        textures.asphaltBump.offset.y = -(sim.distanceM * 0.14);
-        updateTrackProps(sim.distanceM);
+          shadowDisc.rotation.z = sim.worldHeadingRad;
+          shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
 
-        // Lateral steering & wheelie pitch directly around rear tire contact patch!
-        vehicleRig.root.position.set(0, sim.crashRollRad * 0.14, sim.lateralM);
-        vehicleRig.root.rotation.y = sim.headingRad * 0.45;
-        vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad * 0.5);
-        vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
-        vehicleRig.steeringPivot.rotation.y = 0;
-        vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
-        vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
-
-        // Spin crank/variator/clutch visually with RPM
-        const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
-        if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
-        if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
-        if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
-
-        shadowDisc.position.set(0.62, 0.008, sim.lateralM);
-        shadowDisc.rotation.z = 0;
-        shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
-
-        // Subtle speed FOV sensation without hijacking the user's free camera angle
-        const speedKmh = sim.speedMs * 3.6;
-        const targetFov = 44 + Math.min(16, speedKmh * 0.1);
-        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
-        camera.updateProjectionMatrix();
-
-        // Shift camera & orbit target by exact same lateral delta so orbiting never fights back
-        const dz = sim.lateralM - prevDriveLateralM;
-        prevDriveLateralM = sim.lateralM;
-        if (Math.abs(dz) > 0.0001) {
-          camera.position.z += dz;
-          controls.target.z += dz;
-        }
-        // Gentle vertical target tracking during wheelies
-        const desiredY = 0.52 + sim.wheelieAngleRad * 0.22;
-        controls.target.y += (desiredY - controls.target.y) * (1 - Math.exp(-6 * dt));
-        controls.update();
-      } else if (isDyno) {
-        vehicleRig.root.position.set(0, 0, 0);
-        vehicleRig.root.rotation.y = 0;
-        vehicleRig.root.rotation.x = 0;
-        vehicleRig.pitchPivot.rotation.z = 0;
-        vehicleRig.steeringPivot.rotation.y = 0;
-        shadowDisc.position.set(0.62, 0.008, 0);
-        shadowDisc.rotation.z = 0;
-        shadowDisc.scale.set(1, 1, 1);
-
-        const dynoSpeed = dynoActiveRef.current ? dynoSpeedMsRef.current : 0;
-        const dynoRpm = dynoActiveRef.current ? dynoRpmRef.current : 1700;
-        const rollDelta = (dynoSpeed / 0.145) * dt;
-        rollerFront.rotation.z += rollDelta;
-        rollerRear.rotation.z += rollDelta;
-        vehicleRig.rearWheelSpin.rotation.z -= (dynoSpeed / 0.255) * dt;
-        vehicleRig.frontWheelSpin.rotation.z = 0;
-        if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= (dynoRpm / 60) * dt * 0.35;
-        if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= (dynoRpm / 60) * dt * 0.35;
-        if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= (dynoSpeed / 0.255) * dt * 0.3;
-
-        if (camera.fov !== 40) {
-          camera.fov += (40 - camera.fov) * (1 - Math.exp(-6 * dt));
+          const speedKmh = sim.speedMs * 3.6;
+          const targetFov = 48 + Math.min(18, speedKmh * 0.11);
+          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
           camera.updateProjectionMatrix();
-        }
-        controls.update();
-      } else {
-        // Garage / Tuning studio idle state
-        vehicleRig.root.position.set(0, 0, 0);
-        vehicleRig.root.rotation.y = 0;
-        vehicleRig.root.rotation.x = 0;
-        vehicleRig.pitchPivot.rotation.z = 0;
-        vehicleRig.steeringPivot.rotation.y = 0;
-        vehicleRig.frontWheelSpin.rotation.z = 0;
-        vehicleRig.rearWheelSpin.rotation.z = 0;
-        shadowDisc.position.set(0.62, 0.008, 0);
-        shadowDisc.rotation.z = 0;
-        shadowDisc.scale.set(1, 1, 1);
 
-        if (camera.fov !== 40) {
-          camera.fov += (40 - camera.fov) * (1 - Math.exp(-6 * dt));
+          // Smooth behind-the-bike chase camera unless user is dragging camera freely
+          if (performance.now() > userOrbitingChaseUntil) {
+            const isPortrait = camera.aspect < 0.85;
+            const followDist = isPortrait ? 5.2 : 4.25;
+            const followH = isPortrait ? 2.15 : 1.76;
+            const fwdX = Math.cos(sim.worldHeadingRad);
+            const fwdZ = -Math.sin(sim.worldHeadingRad);
+            const desiredCamX = sim.worldX - fwdX * followDist;
+            const desiredCamZ = sim.worldZ - fwdZ * followDist;
+            const camFollowK = 1 - Math.exp(-6.5 * dt);
+            camera.position.x += (desiredCamX - camera.position.x) * camFollowK;
+            camera.position.y += (followH - camera.position.y) * camFollowK;
+            camera.position.z += (desiredCamZ - camera.position.z) * camFollowK;
+            controls.target.set(
+              sim.worldX + fwdX * 1.4,
+              0.68 + sim.wheelieAngleRad * 0.22,
+              sim.worldZ + fwdZ * 1.4
+            );
+          }
+          controls.update();
+        } else if (isDrive) {
+          // Dynamic road texture scrolling tied directly to exact vehicle distance!
+          textures.asphaltMap.offset.y = -(sim.distanceM * 0.14);
+          textures.asphaltBump.offset.y = -(sim.distanceM * 0.14);
+          updateTrackProps(sim.distanceM);
+
+          // Lateral steering & wheelie pitch directly around rear tire contact patch!
+          vehicleRig.root.position.set(0, sim.crashRollRad * 0.14, sim.lateralM);
+          vehicleRig.root.rotation.y = sim.headingRad * 0.45;
+          vehicleRig.root.rotation.x = sim.crashRollRad + (sim.crashed ? 0 : sim.leanAngleRad * 0.5);
+          vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+          vehicleRig.steeringPivot.rotation.y = 0;
+          vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
+          vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+          // Spin crank/variator/clutch visually with RPM
+          const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
+          if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
+          if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
+          if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
+
+          shadowDisc.position.set(0.62, 0.008, sim.lateralM);
+          shadowDisc.rotation.z = 0;
+          shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
+
+          // Subtle speed FOV sensation without hijacking the user's free camera angle
+          const speedKmh = sim.speedMs * 3.6;
+          const targetFov = 44 + Math.min(16, speedKmh * 0.1);
+          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
           camera.updateProjectionMatrix();
+
+          // Shift camera & orbit target by exact same lateral delta so orbiting never fights back
+          const dz = sim.lateralM - prevDriveLateralM;
+          prevDriveLateralM = sim.lateralM;
+          if (Math.abs(dz) > 0.0001) {
+            camera.position.z += dz;
+            controls.target.z += dz;
+          }
+          // Gentle vertical target tracking during wheelies
+          const desiredY = 0.52 + sim.wheelieAngleRad * 0.22;
+          controls.target.y += (desiredY - controls.target.y) * (1 - Math.exp(-6 * dt));
+          controls.update();
+        } else if (isDyno) {
+          vehicleRig.root.position.set(0, 0, 0);
+          vehicleRig.root.rotation.y = 0;
+          vehicleRig.root.rotation.x = 0;
+          vehicleRig.pitchPivot.rotation.z = 0;
+          vehicleRig.steeringPivot.rotation.y = 0;
+          shadowDisc.position.set(0.62, 0.008, 0);
+          shadowDisc.rotation.z = 0;
+          shadowDisc.scale.set(1, 1, 1);
+
+          const dynoSpeed = dynoActiveRef.current ? dynoSpeedMsRef.current : 0;
+          const dynoRpm = dynoActiveRef.current ? dynoRpmRef.current : 1700;
+          const rollDelta = (dynoSpeed / 0.145) * dt;
+          rollerFront.rotation.z += rollDelta;
+          rollerRear.rotation.z += rollDelta;
+          vehicleRig.rearWheelSpin.rotation.z -= (dynoSpeed / 0.255) * dt;
+          vehicleRig.frontWheelSpin.rotation.z = 0;
+          if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= (dynoRpm / 60) * dt * 0.35;
+          if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= (dynoRpm / 60) * dt * 0.35;
+          if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= (dynoSpeed / 0.255) * dt * 0.3;
+
+          if (camera.fov !== 40) {
+            camera.fov += (40 - camera.fov) * (1 - Math.exp(-6 * dt));
+            camera.updateProjectionMatrix();
+          }
+          controls.update();
+        } else {
+          // Garage / Tuning studio idle state
+          vehicleRig.root.position.set(0, 0, 0);
+          vehicleRig.root.rotation.y = 0;
+          vehicleRig.root.rotation.x = 0;
+          vehicleRig.pitchPivot.rotation.z = 0;
+          vehicleRig.steeringPivot.rotation.y = 0;
+          vehicleRig.frontWheelSpin.rotation.z = 0;
+          vehicleRig.rearWheelSpin.rotation.z = 0;
+          shadowDisc.position.set(0.62, 0.008, 0);
+          shadowDisc.rotation.z = 0;
+          shadowDisc.scale.set(1, 1, 1);
+
+          if (camera.fov !== 40) {
+            camera.fov += (40 - camera.fov) * (1 - Math.exp(-6 * dt));
+            camera.updateProjectionMatrix();
+          }
+          controls.update();
         }
-        controls.update();
       }
 
-      // 2-stroke exhaust smoke puffs during driving or dyno run
-      const activeThrottle = isDrive ? sim.throttleSmooth : dynoActiveRef.current ? 1.0 : 0.0;
+      // 2-stroke exhaust smoke puffs during driving, online drag race, or dyno run
+      const activeThrottle = isDrive || isOnlineRace ? sim.throttleSmooth : dynoActiveRef.current ? 1.0 : 0.0;
       const emitRate = activeThrottle > 0.15 ? 0.055 : 0.35;
       smokeSpawnTimer += dt;
-      if ((isDrive || isDyno) && smokeSpawnTimer >= emitRate) {
+      if ((isDrive || isDyno || isOnlineRace) && smokeSpawnTimer >= emitRate) {
         smokeSpawnTimer = 0;
         const slot = smokePool.find((p) => p.life <= 0);
         if (slot) {
@@ -727,9 +1146,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           slot.mesh.scale.setScalar(0.55 + activeThrottle * 0.45);
           slot.life = 0.75;
           const h = isChaseDrive ? sim.worldHeadingRad : 0;
-          slot.vx = -Math.cos(h) * (isDrive ? 2.2 + sim.speedMs * 0.14 : 1.2);
+          slot.vx = -Math.cos(h) * (isDrive || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 1.2);
           slot.vy = 0.4 + activeThrottle * 0.3;
-          slot.vz = Math.sin(h) * (isDrive ? 2.2 + sim.speedMs * 0.14 : 0) + (Math.random() - 0.5) * 0.25;
+          slot.vz = Math.sin(h) * (isDrive || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 0) + (Math.random() - 0.5) * 0.25;
           slot.mesh.visible = true;
         }
       }
@@ -803,6 +1222,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         renderer.render(scene, camera);
 
         const continuous =
+          Boolean(onlineRaceRef?.current?.active) ||
           viewModeRef.current === 'drive' ||
           (viewModeRef.current === 'dyno' && dynoActiveRef.current) ||
           camTransitionActive;
@@ -829,6 +1249,19 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       controls.dispose();
+      clearOpponentRig();
+      startBannerTex.dispose();
+      finishBannerTex.dispose();
+      checkerStripTex.dispose();
+      dragRacePropsGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => m.dispose());
+        }
+      });
+      opponentShadowDisc.geometry.dispose();
+      (opponentShadowDisc.material as THREE.Material).dispose();
       vehicleRig.dispose();
       workshopEnv.dispose();
       cityEnv.dispose();
@@ -876,7 +1309,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       triggerCameraPresetRef.current?.(cameraPreset);
     }
     requestRenderRef.current?.();
-  }, [viewMode, driveMode, cameraPreset, dynoActive]);
+  }, [viewMode, driveMode, cameraPreset, dynoActive, onlineRaceActive]);
 
   return (
     <div

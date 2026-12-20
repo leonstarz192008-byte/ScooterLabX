@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { SocialMultiplayerApi } from '../hooks/useSocialMultiplayer';
 import { formatActivityLabel, TrackDistanceM } from '../multiplayer/dragPhysics';
+import { OnlineRaceVisualState } from '../three/ScooterViewport';
+import { SimState } from '../types/scooter';
 import { DragRaceTrack } from './DragRaceTrack';
 
 export type MultiplayerTab = 'race' | 'friends' | 'invites' | 'history';
@@ -28,6 +30,8 @@ interface MultiplayerHubProps {
   initialTab?: MultiplayerTab;
   onClose: () => void;
   social: SocialMultiplayerApi;
+  onlineRaceRef: React.MutableRefObject<OnlineRaceVisualState | null>;
+  simStateRef: React.MutableRefObject<SimState>;
 }
 
 export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
@@ -35,6 +39,8 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
   initialTab = 'race',
   onClose,
   social,
+  onlineRaceRef,
+  simStateRef,
 }) => {
   const [tab, setTab] = useState<MultiplayerTab>(initialTab);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
@@ -92,6 +98,22 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
     },
     { id: 'history', label: 'Rennverlauf', shortLabel: 'Verlauf', icon: <History className="w-3.5 h-3.5 shrink-0" /> },
   ];
+
+  // Full-bleed 3D Drag Race HUD: render directly over the live 3D ScooterViewport without the opaque modal backdrop
+  if (inRaceView && activeRoom && social.isAuthenticatedUser && social.profile) {
+    return (
+      <DragRaceTrack
+        room={activeRoom}
+        currentUid={currentUid}
+        onlineRaceRef={onlineRaceRef}
+        simStateRef={simStateRef}
+        onPublishTelemetry={social.publishRaceTelemetry}
+        onFinalizeRace={social.finalizeRace}
+        onRequestRematch={social.requestRematch}
+        onLeave={social.leaveRaceRoom}
+      />
+    );
+  }
 
   return (
     <div
@@ -428,16 +450,7 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
             </div>
           ) : tab === 'race' ? (
             /* TAB 1: DRAG RACE ONLINE */
-            inRaceView && activeRoom ? (
-              <DragRaceTrack
-                room={activeRoom}
-                currentUid={currentUid}
-                onPublishTelemetry={social.publishRaceTelemetry}
-                onFinalizeRace={social.finalizeRace}
-                onRequestRematch={social.requestRematch}
-                onLeave={social.leaveRaceRoom}
-              />
-            ) : activeRoom ? (
+            activeRoom ? (
               /* Active Waiting Lobby */
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#130d21] border border-purple-500/35 px-4 py-3">
