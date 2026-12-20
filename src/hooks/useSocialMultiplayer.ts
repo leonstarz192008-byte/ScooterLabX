@@ -1053,7 +1053,43 @@ export function useSocialMultiplayer({
     }
     setAuthBusy(true);
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const uid = cred.user.uid;
+      try {
+        const profRef = doc(db, 'socialProfiles', uid);
+        const snap = await getDoc(profRef);
+        if (!snap.exists()) {
+          const autoName = `user_${uid.slice(0, 6)}`;
+          const autoLower = autoName.toLowerCase();
+          const displayName = cred.user.displayName || email.split('@')[0] || 'Fahrer';
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'usernames', autoLower), {
+            usernameLower: autoLower,
+            username: autoName,
+            uid,
+            displayName,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(profRef, {
+            uid,
+            username: autoName,
+            usernameLower: autoLower,
+            displayName,
+            avatarColor: pickAvatarColor(uid),
+            photoUrl: '',
+            status: 'online',
+            activity: 'garage',
+            vehicleName: vehicleNameRef.current.slice(0, 64),
+            peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
+            topSpeedKmh: Number(Math.min(260, Math.max(0, topSpeedRef.current)).toFixed(0)),
+            lastSeenAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        }
+      } catch {
+        // Non-fatal fallback
+      }
       setNotice('Erfolgreich angemeldet.');
       return true;
     } catch (err) {
@@ -1145,7 +1181,39 @@ export function useSocialMultiplayer({
           }
         }
 
-        setNotice('Konto erstellt! Wähle jetzt deinen @Benutzernamen.');
+        // Fallback auto-profile creation if no username entered yet so user is never blocked
+        try {
+          const autoName = `user_${uid.slice(0, 6)}`;
+          const autoLower = autoName.toLowerCase();
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'usernames', autoLower), {
+            usernameLower: autoLower,
+            username: autoName,
+            uid,
+            displayName,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'socialProfiles', uid), {
+            uid,
+            username: autoName,
+            usernameLower: autoLower,
+            displayName,
+            avatarColor: pickAvatarColor(uid),
+            photoUrl: '',
+            status: 'online',
+            activity: activeRoomCodeRef.current ? 'drag' : activityRef.current,
+            vehicleName: vehicleNameRef.current.slice(0, 64),
+            peakPs: Number(Math.min(60, Math.max(0, peakPsRef.current)).toFixed(1)),
+            topSpeedKmh: Number(Math.min(260, Math.max(0, topSpeedRef.current)).toFixed(0)),
+            lastSeenAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } catch {
+          // Non-fatal
+        }
+
+        setNotice('Konto erfolgreich erstellt!');
         return true;
       } catch (err) {
         setError(translateAuthError(err));
