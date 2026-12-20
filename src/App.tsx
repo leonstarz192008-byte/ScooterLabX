@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Trophy, User, Users, Volume2, VolumeX } from 'lucide-react';
+import { Music, Trophy, User, Users, Volume2, VolumeX } from 'lucide-react';
 import { engineSound } from './audio/engineSound';
+import { MusicPlayerState, musicPlayer } from './audio/musicPlayer';
 import { CommunityModal } from './components/CommunityModal';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
 import { ModMenuModal } from './components/ModMenuModal';
+import { MusicMiniBar, MusicPanel } from './components/MusicPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SoundPopover } from './components/SoundPopover';
 import { formatEur } from './data/economy';
@@ -94,6 +96,8 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('hero');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
+  const [musicOpen, setMusicOpen] = useState(false);
+  const [musicState, setMusicState] = useState<MusicPlayerState>(() => musicPlayer.getState());
   const [autoShift, setAutoShift] = useState(true);
   const [gasLocked, setGasLocked] = useState(false);
   const [savedBuilds, setSavedBuilds] = useState<SavedBuild[]>(() => loadSavedBuilds());
@@ -118,6 +122,7 @@ export default function App() {
   const [previewingExhaustId, setPreviewingExhaustId] = useState<string | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => engineSound.subscribe(setAudioStatus), []);
+  useEffect(() => musicPlayer.subscribe(setMusicState), []);
   useEffect(() => {
     engineSound.setProfileFromSetup(params, setup.parts.exhaust);
   }, [params, setup.parts.exhaust]);
@@ -752,7 +757,27 @@ export default function App() {
           <PWAInstallButton />
           <button
             type="button"
-            onClick={() => setSoundOpen((prev) => !prev)}
+            onClick={() => {
+              setMusicOpen((prev) => !prev);
+              setSoundOpen(false);
+            }}
+            aria-expanded={musicOpen}
+            aria-label="Musik und Spotify öffnen"
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              musicState.isPlaying
+                ? 'bg-[#1DB954] text-slate-950 hover:bg-[#1ed760]'
+                : 'bg-white/[0.08] text-slate-100 hover:bg-white/[0.14] border border-white/12'
+            }`}
+          >
+            <Music className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Musik</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSoundOpen((prev) => !prev);
+              setMusicOpen(false);
+            }}
             aria-expanded={soundOpen}
             aria-label="Audio-Steuerung öffnen"
             className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
@@ -795,15 +820,30 @@ export default function App() {
         onClearSample={(targetExhaustId) => engineSound.clearCustomSampleForExhaust(targetExhaustId)}
       />
 
+      {/* Spotify & Background MP3 Music Panel + Mini Scrubber Bar */}
+      <MusicPanel
+        open={musicOpen}
+        onClose={() => setMusicOpen(false)}
+        onOpen={() => setMusicOpen(true)}
+        viewMode={viewMode}
+        musicState={musicState}
+      />
+      <MusicMiniBar
+        viewMode={viewMode}
+        musicState={musicState}
+        panelOpen={musicOpen}
+        onOpenPanel={() => setMusicOpen(true)}
+      />
+
       {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
       {viewMode !== 'drive' && (
-        <div className="safe-top-overlay fixed left-4 sm:left-6 z-10 pointer-events-none max-w-[360px]">
+        <div className="safe-top-overlay fixed left-4 sm:left-6 z-10 pointer-events-none max-w-[360px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
           <h1 className="font-display font-bold text-lg sm:text-xl text-white leading-tight">
             {vehicle.brand} {vehicle.model}
           </h1>
-          <div className="text-xs text-slate-300 mt-0.5 font-mono-num">
+          <div className="text-xs text-slate-200 mt-0.5 font-mono-num">
             {metrics.peakPs.toFixed(1)} PS · {metrics.peakNm.toFixed(1)} Nm · ~{metrics.theoreticalTopSpeedKmh.toFixed(0)} km/h
-            <span className="text-slate-500 font-sans"> · {vehicle.drivetrain === 'manual' ? '6-Gang' : 'Automatik'}</span>
+            <span className="text-slate-300 font-sans"> · {vehicle.drivetrain === 'manual' ? '6-Gang' : 'Automatik'}</span>
           </div>
         </div>
       )}

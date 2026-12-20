@@ -107,11 +107,11 @@ button {
 }
 
 .safe-top-overlay {
-  top: calc(env(safe-area-inset-top, 0px) + 88px);
+  top: calc(env(safe-area-inset-top, 0px) + 104px);
 }
 
 .safe-top-popover {
-  top: calc(env(safe-area-inset-top, 0px) + 84px);
+  top: calc(env(safe-area-inset-top, 0px) + 100px);
 }
 
 .safe-bottom-bar {

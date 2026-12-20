@@ -16,6 +16,7 @@ import { createCityChaseEnvironment } from './chaseWorld';
 import { parseGlbFromBytes } from './customModelLoader';
 import { createProceduralTextures, ProceduralTextureSet } from './proceduralTextures';
 import { buildVehicleRig, BuiltVehicleRig } from './vehicleBuilder';
+import { createTuningWorkshopEnvironment } from './workshopEnv';
 
 interface ScooterViewportProps {
   setup: TuningSetup;
@@ -130,7 +131,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     controls.dampingFactor = 0.07;
     controls.enablePan = false;
     controls.minDistance = 1.05;
-    controls.maxDistance = 6.8;
+    controls.maxDistance = 5.2;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.target.set(0.58, 0.28, 0);
     controls.update();
@@ -165,73 +166,30 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       renderer.capabilities.getMaxAnisotropy()
     );
 
-    // ================= ENVIRONMENT 1: GARAGE / TUNING STUDIO =================
-    const garageGroup = new THREE.Group();
-    const garageFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(36, 36),
-      new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        map: textures.concreteMap,
-        bumpMap: textures.concreteBump,
-        bumpScale: 0.015,
-        roughness: 0.72,
-        metalness: 0.08,
-      })
+    // ================= ENVIRONMENT 1: PRO TUNING WORKSHOP =================
+    const workshopEnv = createTuningWorkshopEnvironment(
+      textures,
+      renderer.capabilities.getMaxAnisotropy()
     );
-    garageFloor.rotation.x = -Math.PI / 2;
-    garageFloor.receiveShadow = true;
-    garageGroup.add(garageFloor);
-
-    // Raised turntable platform
-    const turntableBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.95, 2.02, 0.04, 48),
-      new THREE.MeshStandardMaterial({ color: '#1a1f28', roughness: 0.42, metalness: 0.35 })
-    );
-    turntableBase.position.set(0.58, -0.02, 0);
-    turntableBase.receiveShadow = true;
-    garageGroup.add(turntableBase);
-
-    // Crisp orange turntable edge accent ring
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(1.97, 0.012, 8, 64),
-      new THREE.MeshStandardMaterial({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0.7 })
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(0.58, 0.005, 0);
-    garageGroup.add(ring);
-
-    // Studio overhead light halo (clean visual framing)
-    const lightHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(2.6, 0.032, 8, 64),
-      new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: '#e2e8f0', emissiveIntensity: 1.4 })
-    );
-    lightHalo.rotation.x = Math.PI / 2;
-    lightHalo.position.set(0.58, 3.1, 0);
-    garageGroup.add(lightHalo);
-
-    // Subtle workshop back wall arc
-    const wall = new THREE.Mesh(
-      new THREE.CylinderGeometry(9.5, 9.5, 6, 36, 1, true),
-      new THREE.MeshStandardMaterial({
-        color: '#131720',
-        roughness: 0.85,
-        metalness: 0.1,
-        side: THREE.BackSide,
-      })
-    );
-    wall.position.set(0.58, 3, 0);
-    garageGroup.add(wall);
-    scene.add(garageGroup);
+    scene.add(workshopEnv.group);
 
     // ================= ENVIRONMENT 2: DYNO BAY (PRÜFSTAND) =================
     const dynoGroup = new THREE.Group();
     const dynoDeck = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2, 0.16, 1.35),
+      new THREE.BoxGeometry(3.2, 0.014, 1.35),
       new THREE.MeshStandardMaterial({ color: '#222732', roughness: 0.55, metalness: 0.48 })
     );
-    dynoDeck.position.set(0.65, -0.08, 0);
+    dynoDeck.position.set(0.65, 0.008, 0);
     dynoDeck.receiveShadow = true;
     dynoGroup.add(dynoDeck);
+
+    // Dark recessed roller pit surround
+    const rollerPit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.008, 0.98),
+      new THREE.MeshStandardMaterial({ color: '#0c0f15', roughness: 0.8, metalness: 0.3 })
+    );
+    rollerPit.position.set(0, 0.013, 0);
+    dynoGroup.add(rollerPit);
 
     // Dual knurled steel spinning rollers under rear wheel (x = 0)
     const rollerMat = new THREE.MeshStandardMaterial({
@@ -243,29 +201,25 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     const rollerGeo = new THREE.CylinderGeometry(0.145, 0.145, 0.92, 24);
     rollerGeo.rotateX(Math.PI / 2);
     const rollerFront = new THREE.Mesh(rollerGeo, rollerMat);
-    rollerFront.position.set(0.14, -0.14, 0);
+    rollerFront.position.set(0.14, -0.125, 0);
     const rollerRear = new THREE.Mesh(rollerGeo, rollerMat);
-    rollerRear.position.set(-0.14, -0.14, 0);
+    rollerRear.position.set(-0.14, -0.125, 0);
     dynoGroup.add(rollerFront, rollerRear);
 
     // Side safety rails & front wheel chock
     const railMat = new THREE.MeshStandardMaterial({ color: '#f97316', metalness: 0.5, roughness: 0.35 });
     for (const side of [-1, 1]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.04, 0.05), railMat);
-      rail.position.set(0.65, 0.02, side * 0.65);
+      rail.position.set(0.65, 0.032, side * 0.65);
       dynoGroup.add(rail);
     }
     const chock = new THREE.Mesh(
       new THREE.BoxGeometry(0.16, 0.24, 0.28),
       new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.7, roughness: 0.4 })
     );
-    chock.position.set(1.56, 0.12, 0);
+    chock.position.set(1.56, 0.13, 0);
     dynoGroup.add(chock);
 
-    // Rear wheel dyno floor pad
-    const dynoFloor = garageFloor.clone();
-    dynoFloor.position.y = -0.16;
-    dynoGroup.add(dynoFloor);
     dynoGroup.visible = false;
     scene.add(dynoGroup);
 
@@ -559,7 +513,8 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       const isChaseDrive = isDrive && dMode === 'chase';
       const isDyno = mode === 'dyno';
 
-      garageGroup.visible = mode === 'garage' || mode === 'tuning';
+      workshopEnv.group.visible = mode === 'garage' || mode === 'tuning' || isDyno;
+      workshopEnv.turntableGroup.visible = mode === 'garage' || mode === 'tuning';
       dynoGroup.visible = isDyno;
       trackGroup.visible = isDrive && !isChaseDrive;
       cityEnv.group.visible = isChaseDrive;
@@ -602,7 +557,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       } else {
         scene.background = new THREE.Color('#101319');
         scene.fog = new THREE.Fog('#101319', 14, 72);
-        controls.maxDistance = 6.8;
+        controls.maxDistance = 5.2;
         controls.minDistance = 1.05;
         if (wasDrive) {
           wasDrive = false;
@@ -875,6 +830,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       controls.dispose();
       vehicleRig.dispose();
+      workshopEnv.dispose();
       cityEnv.dispose();
       textures.dispose();
       envTex.dispose();

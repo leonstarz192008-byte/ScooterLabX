@@ -8,6 +8,9 @@ export interface ProceduralTextureSet {
   rollerMap: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   carbonMap: THREE.CanvasTexture;
+  tireBump: THREE.CanvasTexture;
+  radiatorMap: THREE.CanvasTexture;
+  dashMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -71,15 +74,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     aspCtx.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
     aspCtx.fillRect(x, y, 2, 2);
   }
-  // Subtle rubber tire tracks
   aspCtx.fillStyle = 'rgba(0,0,0,0.16)';
   aspCtx.fillRect(195, 0, 48, 512);
   aspCtx.fillRect(270, 0, 48, 512);
-  // Crisp white outer shoulder lines
   aspCtx.fillStyle = 'rgba(241,245,249,0.72)';
   aspCtx.fillRect(24, 0, 10, 512);
   aspCtx.fillRect(478, 0, 10, 512);
-  // Center dashed line
   aspCtx.fillStyle = 'rgba(249,115,22,0.85)';
   aspCtx.fillRect(251, 32, 10, 180);
   aspCtx.fillRect(251, 288, 10, 180);
@@ -118,7 +118,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     rolCtx.lineTo(i, 256);
     rolCtx.stroke();
   }
-  // Bright timing stripes so rotation is super clear visually
   rolCtx.fillStyle = '#f97316';
   rolCtx.fillRect(0, 120, 256, 12);
   const rollerMap = new THREE.CanvasTexture(rolC);
@@ -137,23 +136,95 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   shCtx.fillRect(0, 0, 256, 256);
   const contactShadow = new THREE.CanvasTexture(shC);
 
-  // 5. Carbon fiber weave texture
+  // 5. Carbon fiber 2x2 twill weave texture
   const [cfC, cfCtx] = makeCanvas(64, 64);
   cfCtx.fillStyle = '#181a1f';
   cfCtx.fillRect(0, 0, 64, 64);
   for (let y = 0; y < 64; y += 8) {
     for (let x = 0; x < 64; x += 8) {
       const alt = ((x + y) / 8) % 2 === 0;
-      cfCtx.fillStyle = alt ? '#2e323c' : '#111317';
+      cfCtx.fillStyle = alt ? '#343944' : '#111317';
       cfCtx.fillRect(x, y, 4, 8);
-      cfCtx.fillStyle = alt ? '#111317' : '#2e323c';
+      cfCtx.fillStyle = alt ? '#111317' : '#343944';
       cfCtx.fillRect(x + 4, y, 4, 8);
     }
   }
   const carbonMap = new THREE.CanvasTexture(cfC);
   carbonMap.colorSpace = THREE.SRGBColorSpace;
   carbonMap.wrapS = carbonMap.wrapT = THREE.RepeatWrapping;
-  carbonMap.repeat.set(4, 4);
+  carbonMap.repeat.set(6, 4);
+  carbonMap.anisotropy = maxAnisotropy;
+
+  // 6. Sport motorcycle tire tread bump map
+  const [tbC, tbCtx] = makeCanvas(256, 256);
+  tbCtx.fillStyle = '#929292';
+  tbCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1800; i++) {
+    const v = 132 + Math.floor(Math.random() * 24);
+    tbCtx.fillStyle = `rgb(${v},${v},${v})`;
+    tbCtx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  tbCtx.strokeStyle = '#181818';
+  tbCtx.lineWidth = 5;
+  tbCtx.lineCap = 'round';
+  for (let x = 0; x < 256; x += 32) {
+    // V-shaped directional water-sipe grooves around crown
+    tbCtx.beginPath();
+    tbCtx.moveTo(x + 4, 86);
+    tbCtx.lineTo(x + 22, 122);
+    tbCtx.moveTo(x + 4, 170);
+    tbCtx.lineTo(x + 22, 134);
+    tbCtx.stroke();
+  }
+  const tireBump = new THREE.CanvasTexture(tbC);
+  tireBump.wrapS = tireBump.wrapT = THREE.RepeatWrapping;
+  tireBump.repeat.set(6, 1);
+  tireBump.anisotropy = maxAnisotropy;
+
+  // 7. Aluminum radiator / front air grille fin texture
+  const [radC, radCtx] = makeCanvas(128, 128);
+  radCtx.fillStyle = '#181c24';
+  radCtx.fillRect(0, 0, 128, 128);
+  for (let y = 2; y < 128; y += 6) {
+    radCtx.fillStyle = '#475569';
+    radCtx.fillRect(0, y, 128, 2);
+  }
+  for (let x = 4; x < 128; x += 8) {
+    radCtx.fillStyle = 'rgba(203,213,225,0.22)';
+    radCtx.fillRect(x, 0, 2, 128);
+  }
+  const radiatorMap = new THREE.CanvasTexture(radC);
+  radiatorMap.colorSpace = THREE.SRGBColorSpace;
+  radiatorMap.wrapS = radiatorMap.wrapT = THREE.RepeatWrapping;
+  radiatorMap.anisotropy = maxAnisotropy;
+
+  // 8. Digital Koso / OEM Cockpit Tachometer Screen
+  const [dashC, dashCtx] = makeCanvas(256, 128);
+  dashCtx.fillStyle = '#070b14';
+  dashCtx.fillRect(0, 0, 256, 128);
+  dashCtx.strokeStyle = '#1e293b';
+  dashCtx.lineWidth = 4;
+  dashCtx.strokeRect(4, 4, 248, 120);
+  // Swept RPM bar
+  for (let i = 0; i < 16; i++) {
+    dashCtx.fillStyle = i < 11 ? '#38bdf8' : i < 14 ? '#f97316' : '#ef4444';
+    dashCtx.fillRect(18 + i * 13.5, 18, 9, i < 11 ? 14 : 18);
+  }
+  dashCtx.fillStyle = '#f8fafc';
+  dashCtx.font = 'bold 46px monospace';
+  dashCtx.textAlign = 'center';
+  dashCtx.fillText('00', 112, 92);
+  dashCtx.fillStyle = '#64748b';
+  dashCtx.font = 'bold 16px sans-serif';
+  dashCtx.fillText('KM/H', 180, 90);
+  dashCtx.fillStyle = '#22c55e';
+  dashCtx.fillRect(20, 104, 80, 6);
+  dashCtx.fillStyle = '#f97316';
+  dashCtx.fillRect(156, 104, 80, 6);
+
+  const dashMap = new THREE.CanvasTexture(dashC);
+  dashMap.colorSpace = THREE.SRGBColorSpace;
+  dashMap.anisotropy = maxAnisotropy;
 
   return {
     concreteMap,
@@ -163,6 +234,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     rollerMap,
     contactShadow,
     carbonMap,
+    tireBump,
+    radiatorMap,
+    dashMap,
     dispose: () => {
       concreteMap.dispose();
       concreteBump.dispose();
@@ -171,6 +245,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       rollerMap.dispose();
       contactShadow.dispose();
       carbonMap.dispose();
+      tireBump.dispose();
+      radiatorMap.dispose();
+      dashMap.dispose();
     },
   };
 }
