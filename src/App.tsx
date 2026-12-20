@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Music, Trophy, User, Users, Volume2, VolumeX } from 'lucide-react';
+import { Music, Trophy, User, Users, Volume2, VolumeX, Flag } from 'lucide-react';
 import { engineSound } from './audio/engineSound';
 import { MusicPlayerState, musicPlayer } from './audio/musicPlayer';
 import { CommunityModal } from './components/CommunityModal';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
 import { ModMenuModal } from './components/ModMenuModal';
+import { MultiplayerHub, MultiplayerTab } from './components/MultiplayerHub';
 import { MusicMiniBar, MusicPanel } from './components/MusicPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SoundPopover } from './components/SoundPopover';
 import { formatEur } from './data/economy';
 import { useAccount } from './hooks/useAccount';
 import { usePlayerCount } from './hooks/usePlayerCount';
+import { useSocialMultiplayer } from './hooks/useSocialMultiplayer';
 import { DEFAULT_MOD_SETTINGS, ModSettings } from './types/mods';
 import {
   createDefaultSetup,
@@ -105,6 +107,8 @@ export default function App() {
   const account = useAccount();
   const [communityOpen, setCommunityOpen] = useState(false);
   const [communityTab, setCommunityTab] = useState<'leaderboard' | 'friends' | 'account'>('leaderboard');
+  const [multiplayerOpen, setMultiplayerOpen] = useState(false);
+  const [multiplayerTab, setMultiplayerTab] = useState<MultiplayerTab>('race');
   const [modOpen, setModOpen] = useState(false);
   const [modUnlocked, setModUnlocked] = useState(false);
   const [modSettings, setModSettings] = useState<ModSettings>(DEFAULT_MOD_SETTINGS);
@@ -116,6 +120,15 @@ export default function App() {
   const vehicle = useMemo(() => getVehicleById(setup.vehicleId), [setup.vehicleId]);
   const params = useMemo(() => resolveSetupParams(setup), [setup]);
   const metrics = useMemo(() => computeSetupMetrics(setup), [setup]);
+
+  // Real Firebase Auth + Firestore Social, Friends & Online Drag Race Multiplayer
+  const socialActivity = multiplayerOpen ? 'drag' : viewMode;
+  const social = useSocialMultiplayer({
+    activity: socialActivity,
+    vehicle,
+    setup,
+    metrics,
+  });
 
   // Audio state synced truthfully with AudioContext
   const [audioStatus, setAudioStatus] = useState<AudioStatusInfo>(() => engineSound.getStatusInfo());
@@ -682,9 +695,9 @@ export default function App() {
             <span
               title={`${playerCount.toLocaleString('de-DE')} Nutzer insgesamt`}
               aria-label={`${playerCount.toLocaleString('de-DE')} Nutzer insgesamt`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-[11px] font-mono-num text-slate-200 whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-[11px] font-mono-num text-slate-200 whitespace-nowrap shrink-0"
             >
-              <Users className="w-3 h-3 text-orange-400 shrink-0" />
+              <Users className="w-3 h-3 text-purple-400 shrink-0" />
               {playerCount.toLocaleString('de-DE')}
             </span>
           )}
@@ -727,6 +740,27 @@ export default function App() {
             className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono-num text-[11px] font-semibold whitespace-nowrap shrink-0"
           >
             {formatEur(account.progression.cash)}
+          </button>
+          <button
+            type="button"
+            data-testid="open-multiplayer-btn"
+            onClick={() => {
+              setMultiplayerTab(social.pendingNotificationCount > 0 ? 'invites' : 'race');
+              setMultiplayerOpen(true);
+              setCommunityOpen(false);
+              setSoundOpen(false);
+              setMusicOpen(false);
+            }}
+            aria-label="Online Drag Race und Freunde öffnen"
+            className="relative flex items-center gap-1 px-2 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/50 text-purple-100 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Flag className="w-3.5 h-3.5 text-purple-300" />
+            <span className="hidden md:inline">Online</span>
+            {social.pendingNotificationCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-purple-500 text-white text-[9px] font-bold flex items-center justify-center shadow-[0_0_8px_#a855f7]">
+                {social.pendingNotificationCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -831,7 +865,7 @@ export default function App() {
       <MusicMiniBar
         viewMode={viewMode}
         musicState={musicState}
-        panelOpen={musicOpen}
+        panelOpen={musicOpen || multiplayerOpen}
         onOpenPanel={() => setMusicOpen(true)}
       />
 
@@ -898,6 +932,13 @@ export default function App() {
         setup={setup}
         metrics={metrics}
         onOpenModMenu={() => setModOpen(true)}
+      />
+
+      <MultiplayerHub
+        open={multiplayerOpen}
+        initialTab={multiplayerTab}
+        onClose={() => setMultiplayerOpen(false)}
+        social={social}
       />
 
       <ModMenuModal

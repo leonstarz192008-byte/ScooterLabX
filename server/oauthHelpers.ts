@@ -17,6 +17,18 @@ export interface SpotifySessionEntry {
   expiresAt: number;
 }
 
+export interface SpotifyCredentialStatus {
+  configured: boolean;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+}
+
+export interface FormattedSpotifyError {
+  error: string;
+  reason?: string;
+  rawMessage?: string;
+}
+
 const globalStore = globalThis as typeof globalThis & {
   __oauthPendingStates?: Map<string, PendingStateEntry>;
   __oauthSessions?: Map<string, SpotifySessionEntry>;
@@ -42,7 +54,200 @@ export function isAllowedRequestOrigin(originHeader: string | undefined): boolea
 }
 
 export function getRedirectUri(callbackPath = '/auth/callback'): string {
-  return `${getAppUrl()}${callbackPath}`;
+  const normalizedPath = callbackPath.startsWith('/') ? callbackPath : `/${callbackPath}`;
+  return `${getAppUrl()}${normalizedPath}`;
+}
+
+export function getSpotifyCredentialStatus(
+  env: Record<string, string | undefined> = process.env
+): SpotifyCredentialStatus {
+  const hasClientId = Boolean(env['SPOTIFY_CLIENT_ID']?.trim());
+  const hasClientSecret = Boolean(env['SPOTIFY_CLIENT_SECRET']?.trim());
+  return {
+    configured: hasClientId && hasClientSecret,
+    hasClientId,
+    hasClientSecret,
+  };
+}
+
+export function getMissingSpotifySecretMessage(status: SpotifyCredentialStatus): string {
+  if (!status.hasClientId && !status.hasClientSecret) {
+    return 'SPOTIFY_CLIENT_ID und SPOTIFY_CLIENT_SECRET sind auf dem Server nicht verfügbar.';
+  }
+  if (!status.hasClientId) {
+    return 'SPOTIFY_CLIENT_ID ist auf dem Server nicht verfügbar.';
+  }
+  if (!status.hasClientSecret) {
+    return 'SPOTIFY_CLIENT_SECRET ist auf dem Server nicht verfügbar.';
+  }
+  return '';
+}
+
+export function formatSpotifyOAuthError(
+  status: number,
+  payload: unknown
+): FormattedSpotifyError {
+  const obj = (payload && typeof payload === 'object' ? payload : {}) as {
+    error?: unknown;
+    error_description?: unknown;
+    raw?: unknown;
+  };
+  const errCode = typeof obj.error === 'string' ? obj.error : '';
+  const errDesc = typeof obj.error_description === 'string' ? obj.error_description : '';
+  const rawMsg = errDesc || errCode || (typeof obj.raw === 'string' ? obj.raw.slice(0, 180) : '');
+  const lowered = `${errCode} ${errDesc}`.toLowerCase();
+
+  if (errCode === 'access_denied') {
+    return {
+      error: 'Spotify-Anmeldung wurde abgebrochen.',
+      reason: 'ACCESS_DENIED',
+      rawMessage: rawMsg || undefined,
+    };
+  }
+  if (errCode === 'invalid_client' || lowered.includes('invalid client')) {
+    return {
+      error:
+        'Spotify hat SPOTIFY_CLIENT_ID oder SPOTIFY_CLIENT_SECRET abgelehnt (invalid_client). Bitte prüfe beide Werte in den Secrets und im Spotify Developer Dashboard.',
+      reason: 'INVALID_CLIENT',
+      rawMessage: rawMsg || undefined,
+    };
+  }
+  if (lowered.includes('redirect_uri') || lowered.includes('redirect uri')) {
+    return {
+      error:
+        'Die Redirect-URI stimmt nicht mit dem Spotify Developer Dashboard überein. Trage exakt die angezeigte Callback-URL ein.',
+      reason: 'REDIRECT_URI_MISMATCH',
+      rawMessage: rawMsg || undefined,
+    };
+  }
+  if (errCode === 'invalid_grant') {
+    return {
+      error:
+        'Der Spotify-Anmeldecode oder das Refresh-Token ist abgelaufen bzw. ungültig. Bitte erneut mit Spotify verbinden.',
+      reason: 'INVALID_GRANT',
+      rawMessage: rawMsg || undefined,
+    };
+  }
+  return {
+    error: rawMsg
+      ? `Spotify OAuth-Fehler (${status}): ${rawMsg}`
+      : `Spotify OAuth-Fehler (${status}).`,
+    reason: errCode ? errCode.toUpperCase() : undefined,
+    rawMessage: rawMsg || undefined,
+  };
+}
+
+export function formatSpotifyApiError(
+  status: number,
+  payload: unknown,
+  context?: string
+): FormattedSpotifyError {
+  const obj = (payload && typeof payload === 'object' ? payload : {}) as {
+    error?: unknown;
+    raw?: unknown;
+  };
+  let message = '';
+  let reason: string | undefined;
+
+  if (typeof obj.error === 'string') {
+    message = obj.error;
+  } else if (obj.error && typeof obj.error === 'object') {
+    const inner = obj.error as { message?: unknown; reason?: unknown };
+    if (typeof inner.message === 'string') message = inner.message;
+    if (typeof inner.reason === 'string') reason = inner.reason;
+  } else if (typeof obj.raw === 'string') {
+    message = obj.raw.trim().slice(0, 180);
+  }
+
+  const lower = `${reason || ''} ${message}`.toLowerCase();
+
+  if (reason === 'NO_ACTIVE_DEVICE' || lower.includes('no active device')) {
+    return {
+      error:
+        'Kein aktives Spotify-Gerät gefunden. Wähle ein Gerät aus oder öffne kurz die Spotify-App auf Handy/PC.',
+      reason: 'NO_ACTIVE_DEVICE',
+      rawMessage: message || undefined,
+    };
+  }
+  if (reason === 'PREMIUM_REQUIRED' || lower.includes('premium required')) {
+    return {
+      error:
+        'Wiedergabesteuerung über die Spotify API erfordert ein aktives Spotify-Premium-Abo.',
+      reason: 'PREMIUM_REQUIRED',
+      rawMessage: message || undefined,
+    };
+  }
+  if (
+    reason === 'VOLUME_CONTROL_DISALLOWED' ||
+    lower.includes('volume') && lower.includes('cannot')
+  ) {
+    return {
+      error: 'Dieses Spotify-Gerät erlaubt keine Lautstärkeregelung per API.',
+      reason: 'VOLUME_CONTROL_DISALLOWED',
+      rawMessage: message || undefined,
+    };
+  }
+  if (status === 401) {
+    return {
+      error: 'Spotify-Sitzung ist abgelaufen oder ungültig. Bitte erneut verbinden.',
+      reason: 'UNAUTHORIZED',
+      rawMessage: message || undefined,
+    };
+  }
+  if (status === 403) {
+    if (
+      lower.includes('not registered') ||
+      lower.includes('development mode') ||
+      lower.includes('developer.spotify.com') ||
+      lower.includes('allowlist') ||
+      lower.includes('user may not be registered')
+    ) {
+      return {
+        error:
+          'Zugriff von Spotify verweigert (403): Diese App ist im Development Mode. Füge deine Spotify-E-Mail im Spotify Developer Dashboard unter „User Management“ hinzu.',
+        reason: 'DEV_MODE_ALLOWLIST',
+        rawMessage: message || undefined,
+      };
+    }
+    if (lower.includes('restriction violated')) {
+      return {
+        error:
+          'Spotify erlaubt diese Aktion für den aktuellen Zustand nicht (z. B. bereits pausiert oder Gerät unterstützt den Befehl nicht).',
+        reason: 'RESTRICTION_VIOLATED',
+        rawMessage: message || undefined,
+      };
+    }
+    if (lower.includes('insufficient client scope') || lower.includes('scope')) {
+      return {
+        error:
+          'Fehlende Spotify-Berechtigung (Scope). Bitte trenne Spotify und verbinde das Konto neu.',
+        reason: 'INSUFFICIENT_SCOPE',
+        rawMessage: message || undefined,
+      };
+    }
+    return {
+      error: message
+        ? `Spotify-Zugriff verweigert (403): ${message}. Prüfe ggf. User Management im Spotify Dashboard oder Spotify Premium.`
+        : 'Spotify-Zugriff verweigert (403). Prüfe im Spotify Dashboard unter „User Management“, ob dein Konto freigeschaltet ist.',
+      reason: reason || 'FORBIDDEN',
+      rawMessage: message || undefined,
+    };
+  }
+  if (status === 429) {
+    return {
+      error: 'Zu viele Anfragen an Spotify (429). Bitte einen Moment warten.',
+      reason: 'RATE_LIMITED',
+      rawMessage: message || undefined,
+    };
+  }
+  const suffix = context ? ` (${context})` : '';
+  return {
+    error: message
+      ? `Spotify-Fehler ${status}${suffix}: ${message}`
+      : `Spotify-Anfrage fehlgeschlagen (HTTP ${status}${suffix}).`,
+    reason,
+    rawMessage: message || undefined,
+  };
 }
 
 function sha256Hex(value: string): string {
@@ -127,11 +332,17 @@ export function deleteSessionToken(sessionId: string | undefined): void {
 export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
   const payload = success
     ? { type: 'OAUTH_AUTH_SUCCESS' }
-    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Anmeldung fehlgeschlagen' };
+    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Spotify-Anmeldung fehlgeschlagen.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const escapeHtml = (value: string) =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   const statusText = success
     ? 'Spotify erfolgreich verbunden. Dieses Fenster schließt automatisch.'
-    : 'Spotify-Verbindung fehlgeschlagen. Du kannst dieses Fenster schließen.';
+    : escapeHtml(errorMessage || 'Spotify-Verbindung fehlgeschlagen. Du kannst dieses Fenster schließen.');
 
   return `<!doctype html>
 <html>
@@ -142,13 +353,17 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
         var msg = ${safeJson};
         if (window.opener) {
           window.opener.postMessage(msg, window.location.origin);
-          window.close();
+          if (msg.type === 'OAUTH_AUTH_SUCCESS') {
+            window.close();
+          } else {
+            setTimeout(function () { window.close(); }, 600);
+          }
         } else {
           window.location.href = '/';
         }
       })();
     </script>
-    <p>${statusText}</p>
+    <p style="max-width:420px;line-height:1.5;">${statusText}</p>
   </body>
 </html>`;
 }

@@ -47,8 +47,43 @@ service cloud.firestore {
         code.matches('^[A-Z0-9]{8}$');
     }
 
+    function isValidRoomCode(code) {
+      return code is string &&
+        code.size() == 6 &&
+        code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidUsername(name) {
+      return name is string &&
+        name.size() >= 3 &&
+        name.size() <= 18 &&
+        name.matches('^[a-zA-Z0-9_]{3,18}$');
+    }
+
+    function isValidUsernameLower(name) {
+      return name is string &&
+        name.size() >= 3 &&
+        name.size() <= 18 &&
+        name.matches('^[a-z0-9_]{3,18}$');
+    }
+
     function isValidDisplayName(name) {
       return name is string && name.size() >= 2 && name.size() <= 20;
+    }
+
+    function isValidSocialDisplayName(name) {
+      return name is string && name.size() >= 2 && name.size() <= 28;
+    }
+
+    function isValidTrackDistance(dist) {
+      return dist is int && (dist == 200 || dist == 400);
+    }
+
+    function isValidPairId(id) {
+      return id is string &&
+        id.size() >= 9 &&
+        id.size() <= 257 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidGlobalStats(data) {
@@ -184,6 +219,357 @@ service cloud.firestore {
         data.setupScore is int && data.setupScore >= 0 && data.setupScore <= 250000 &&
         data.updatedAt is timestamp &&
         data.updatedAt == request.time;
+    }
+
+    function isValidSocialProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'usernameLower',
+          'displayName',
+          'avatarColor',
+          'photoUrl',
+          'status',
+          'activity',
+          'vehicleName',
+          'peakPs',
+          'topSpeedKmh',
+          'lastSeenAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'username',
+          'usernameLower',
+          'displayName',
+          'avatarColor',
+          'photoUrl',
+          'status',
+          'activity',
+          'vehicleName',
+          'peakPs',
+          'topSpeedKmh',
+          'lastSeenAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidUsername(data.username) &&
+        isValidUsernameLower(data.usernameLower) &&
+        data.usernameLower == data.username.lower() &&
+        isValidSocialDisplayName(data.displayName) &&
+        data.avatarColor is string && data.avatarColor.size() >= 4 && data.avatarColor.size() <= 16 &&
+        data.photoUrl is string && data.photoUrl.size() <= 512 &&
+        (data.status == 'online' || data.status == 'offline') &&
+        data.activity in ['garage', 'tuning', 'dyno', 'drive', 'drag'] &&
+        data.vehicleName is string && data.vehicleName.size() >= 1 && data.vehicleName.size() <= 64 &&
+        data.peakPs is number && data.peakPs >= 0 && data.peakPs <= 60 &&
+        data.topSpeedKmh is number && data.topSpeedKmh >= 0 && data.topSpeedKmh <= 260 &&
+        data.lastSeenAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUsernameEntry(data, usernameLower) {
+      return data.keys().hasAll(['usernameLower', 'username', 'uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['usernameLower', 'username', 'uid', 'displayName', 'updatedAt']) &&
+        isValidUsernameLower(usernameLower) &&
+        data.usernameLower == usernameLower &&
+        isValidUsername(data.username) &&
+        data.username.lower() == usernameLower &&
+        isValidId(data.uid) &&
+        isValidSocialDisplayName(data.displayName) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidFriendRequest(data, reqId) {
+      return data.keys().hasAll([
+          'id',
+          'fromUid',
+          'toUid',
+          'fromUsername',
+          'fromDisplayName',
+          'toUsername',
+          'toDisplayName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'fromUid',
+          'toUid',
+          'fromUsername',
+          'fromDisplayName',
+          'toUsername',
+          'toDisplayName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidPairId(reqId) &&
+        data.id == reqId &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        isValidUsername(data.fromUsername) &&
+        isValidSocialDisplayName(data.fromDisplayName) &&
+        isValidUsername(data.toUsername) &&
+        isValidSocialDisplayName(data.toDisplayName) &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidFriendship(data, pairId) {
+      return data.keys().hasAll([
+          'id',
+          'participants',
+          'userA',
+          'userAUsername',
+          'userAName',
+          'userB',
+          'userBUsername',
+          'userBName',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'participants',
+          'userA',
+          'userAUsername',
+          'userAName',
+          'userB',
+          'userBUsername',
+          'userBName',
+          'createdAt'
+        ]) &&
+        isValidPairId(pairId) &&
+        data.id == pairId &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA != data.userB &&
+        data.userA in data.participants &&
+        data.userB in data.participants &&
+        isValidUsername(data.userAUsername) &&
+        isValidSocialDisplayName(data.userAName) &&
+        isValidUsername(data.userBUsername) &&
+        isValidSocialDisplayName(data.userBName) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRaceInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id',
+          'roomCode',
+          'fromUid',
+          'fromUsername',
+          'fromName',
+          'fromVehicle',
+          'toUid',
+          'trackDistanceM',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'roomCode',
+          'fromUid',
+          'fromUsername',
+          'fromName',
+          'fromVehicle',
+          'toUid',
+          'trackDistanceM',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(inviteId) &&
+        data.id == inviteId &&
+        isValidRoomCode(data.roomCode) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        isValidUsername(data.fromUsername) &&
+        isValidSocialDisplayName(data.fromName) &&
+        data.fromVehicle is string && data.fromVehicle.size() >= 1 && data.fromVehicle.size() <= 64 &&
+        isValidTrackDistance(data.trackDistanceM) &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidRaceRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode',
+          'participants',
+          'hostUid',
+          'hostName',
+          'hostUsername',
+          'hostReady',
+          'hostSetup',
+          'hostVehicleSummary',
+          'hostState',
+          'guestUid',
+          'guestName',
+          'guestUsername',
+          'guestReady',
+          'guestSetup',
+          'guestVehicleSummary',
+          'guestState',
+          'trackDistanceM',
+          'status',
+          'startAtMs',
+          'winnerUid',
+          'rematchRoomCode',
+          'verified',
+          'verificationNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode',
+          'participants',
+          'hostUid',
+          'hostName',
+          'hostUsername',
+          'hostReady',
+          'hostSetup',
+          'hostVehicleSummary',
+          'hostState',
+          'guestUid',
+          'guestName',
+          'guestUsername',
+          'guestReady',
+          'guestSetup',
+          'guestVehicleSummary',
+          'guestState',
+          'trackDistanceM',
+          'status',
+          'startAtMs',
+          'winnerUid',
+          'rematchRoomCode',
+          'verified',
+          'verificationNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidRoomCode(roomCode) &&
+        data.roomCode == roomCode &&
+        data.participants is list &&
+        data.participants.size() >= 1 &&
+        data.participants.size() <= 2 &&
+        isValidId(data.hostUid) &&
+        data.hostUid in data.participants &&
+        isValidSocialDisplayName(data.hostName) &&
+        isValidUsername(data.hostUsername) &&
+        data.hostReady is bool &&
+        data.hostSetup is map && data.hostSetup.size() <= 12 &&
+        data.hostVehicleSummary is map && data.hostVehicleSummary.size() <= 20 &&
+        data.hostState is map && data.hostState.size() <= 12 &&
+        data.guestUid is string && data.guestUid.size() <= 128 &&
+        data.guestName is string && data.guestName.size() <= 28 &&
+        data.guestUsername is string && data.guestUsername.size() <= 18 &&
+        data.guestReady is bool &&
+        data.guestSetup is map && data.guestSetup.size() <= 12 &&
+        data.guestVehicleSummary is map && data.guestVehicleSummary.size() <= 20 &&
+        data.guestState is map && data.guestState.size() <= 12 &&
+        isValidTrackDistance(data.trackDistanceM) &&
+        data.status in ['waiting', 'ready', 'countdown', 'racing', 'finished', 'cancelled'] &&
+        data.startAtMs is number && data.startAtMs >= 0 &&
+        data.winnerUid is string && data.winnerUid.size() <= 128 &&
+        data.rematchRoomCode is string && data.rematchRoomCode.size() <= 6 &&
+        data.verified in ['none', 'physics', 'server'] &&
+        data.verificationNote is string && data.verificationNote.size() <= 180 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidRaceHistoryEntry(data, raceId) {
+      return data.keys().hasAll([
+          'id',
+          'roomCode',
+          'participants',
+          'hostUid',
+          'hostName',
+          'hostVehicle',
+          'hostPeakPs',
+          'hostTimeS',
+          'hostTopSpeedKmh',
+          'hostReactionMs',
+          'hostFalseStart',
+          'guestUid',
+          'guestName',
+          'guestVehicle',
+          'guestPeakPs',
+          'guestTimeS',
+          'guestTopSpeedKmh',
+          'guestReactionMs',
+          'guestFalseStart',
+          'winnerUid',
+          'trackDistanceM',
+          'verified',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'roomCode',
+          'participants',
+          'hostUid',
+          'hostName',
+          'hostVehicle',
+          'hostPeakPs',
+          'hostTimeS',
+          'hostTopSpeedKmh',
+          'hostReactionMs',
+          'hostFalseStart',
+          'guestUid',
+          'guestName',
+          'guestVehicle',
+          'guestPeakPs',
+          'guestTimeS',
+          'guestTopSpeedKmh',
+          'guestReactionMs',
+          'guestFalseStart',
+          'winnerUid',
+          'trackDistanceM',
+          'verified',
+          'createdAt'
+        ]) &&
+        isValidId(raceId) &&
+        data.id == raceId &&
+        isValidRoomCode(data.roomCode) &&
+        data.participants is list && data.participants.size() == 2 &&
+        isValidId(data.hostUid) && isValidId(data.guestUid) &&
+        data.hostUid != data.guestUid &&
+        data.hostUid in data.participants &&
+        data.guestUid in data.participants &&
+        isValidSocialDisplayName(data.hostName) &&
+        isValidSocialDisplayName(data.guestName) &&
+        data.hostVehicle is string && data.hostVehicle.size() >= 1 && data.hostVehicle.size() <= 64 &&
+        data.guestVehicle is string && data.guestVehicle.size() >= 1 && data.guestVehicle.size() <= 64 &&
+        data.hostPeakPs is number && data.hostPeakPs >= 0 && data.hostPeakPs <= 60 &&
+        data.guestPeakPs is number && data.guestPeakPs >= 0 && data.guestPeakPs <= 60 &&
+        data.hostTimeS is number && data.hostTimeS >= 0 && data.hostTimeS <= 999 &&
+        data.guestTimeS is number && data.guestTimeS >= 0 && data.guestTimeS <= 999 &&
+        data.hostTopSpeedKmh is number && data.hostTopSpeedKmh >= 0 && data.hostTopSpeedKmh <= 260 &&
+        data.guestTopSpeedKmh is number && data.guestTopSpeedKmh >= 0 && data.guestTopSpeedKmh <= 260 &&
+        data.hostReactionMs is number && data.hostReactionMs >= 0 && data.hostReactionMs <= 5000 &&
+        data.guestReactionMs is number && data.guestReactionMs >= 0 && data.guestReactionMs <= 5000 &&
+        data.hostFalseStart is bool &&
+        data.guestFalseStart is bool &&
+        data.winnerUid is string && data.winnerUid.size() <= 128 &&
+        isValidTrackDistance(data.trackDistanceM) &&
+        data.verified in ['none', 'physics', 'server'] &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
     }
 
     function statsPath() {
@@ -324,6 +710,257 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // SOCIAL, PRESENCE, FRIENDS, INVITES & ONLINE DRAG RACE MULTIPLAYER
+    // =========================================================================
+
+    match /socialProfiles/{uid} {
+      allow get: if isVerified() && isValidId(uid);
+      allow list: if isVerified() && resource.data.usernameLower.size() >= 3;
+
+      allow create: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidSocialProfile(incoming(), uid);
+
+      allow update: if isVerified() &&
+        isOwner(uid) &&
+        isValidId(uid) &&
+        isValidSocialProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'username',
+          'usernameLower',
+          'displayName',
+          'avatarColor',
+          'photoUrl',
+          'status',
+          'activity',
+          'vehicleName',
+          'peakPs',
+          'topSpeedKmh',
+          'lastSeenAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /usernames/{usernameLower} {
+      allow get: if isVerified() && isValidUsernameLower(usernameLower);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidUsernameLower(usernameLower) &&
+        isValidUsernameEntry(incoming(), usernameLower) &&
+        incoming().uid == request.auth.uid;
+
+      allow update: if isVerified() &&
+        isValidUsernameLower(usernameLower) &&
+        isValidUsernameEntry(incoming(), usernameLower) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().usernameLower == existing().usernameLower &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'updatedAt']);
+
+      allow delete: if isVerified() &&
+        isValidUsernameLower(usernameLower) &&
+        existing().uid == request.auth.uid;
+    }
+
+    match /friendRequests/{reqId} {
+      allow get: if isVerified() &&
+        isValidPairId(reqId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow list: if isVerified() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isVerified() &&
+        isValidPairId(reqId) &&
+        isValidFriendRequest(incoming(), reqId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        reqId == (incoming().fromUid + '_' + incoming().toUid);
+
+      allow update: if isVerified() &&
+        isValidPairId(reqId) &&
+        isValidFriendRequest(incoming(), reqId) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().toUid && incoming().status in ['accepted', 'declined']) ||
+          (request.auth.uid == existing().fromUid && incoming().status == 'declined')
+        );
+
+      allow delete: if isVerified() &&
+        isValidPairId(reqId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /friendships/{pairId} {
+      allow get: if isVerified() &&
+        isValidPairId(pairId) &&
+        request.auth.uid in existing().participants;
+
+      allow list: if isVerified() &&
+        request.auth.uid in resource.data.participants;
+
+      allow create: if isVerified() &&
+        isValidPairId(pairId) &&
+        isValidFriendship(incoming(), pairId) &&
+        request.auth.uid in incoming().participants &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerified() &&
+        isValidPairId(pairId) &&
+        request.auth.uid in existing().participants;
+    }
+
+    match /raceInvites/{inviteId} {
+      allow get: if isVerified() &&
+        isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow list: if isVerified() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidRaceInvite(incoming(), inviteId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidRaceInvite(incoming(), inviteId) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().roomCode == existing().roomCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().toUid && incoming().status in ['accepted', 'declined']) ||
+          (request.auth.uid == existing().fromUid && incoming().status == 'cancelled')
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /raceRooms/{roomCode} {
+      // Exact room code lookup allows any verified player to join a private room by 6-char code
+      allow get: if isVerified() && isValidRoomCode(roomCode);
+      // Listing only returns rooms the caller participates in
+      allow list: if isVerified() && request.auth.uid in resource.data.participants;
+
+      allow create: if isVerified() &&
+        isValidRoomCode(roomCode) &&
+        isValidRaceRoom(incoming(), roomCode) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().participants.size() == 1 &&
+        incoming().guestUid == '' &&
+        incoming().status == 'waiting' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidRoomCode(roomCode) &&
+        isValidRaceRoom(incoming(), roomCode) &&
+        existing().status != 'cancelled' &&
+        incoming().roomCode == existing().roomCode &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // 1. Guest joining an open waiting room
+          (
+            existing().guestUid == '' &&
+            existing().status == 'waiting' &&
+            request.auth.uid != existing().hostUid &&
+            incoming().guestUid == request.auth.uid &&
+            request.auth.uid in incoming().participants &&
+            existing().hostUid in incoming().participants &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'participants',
+              'guestUid',
+              'guestName',
+              'guestUsername',
+              'guestReady',
+              'guestSetup',
+              'guestVehicleSummary',
+              'guestState',
+              'updatedAt'
+            ])
+          ) ||
+          // 2. Host updating own readiness, setup, live state, race lifecycle, or rematch link
+          (
+            request.auth.uid == existing().hostUid &&
+            incoming().guestUid == existing().guestUid &&
+            incoming().participants == existing().participants &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostReady',
+              'hostSetup',
+              'hostVehicleSummary',
+              'hostState',
+              'trackDistanceM',
+              'status',
+              'startAtMs',
+              'winnerUid',
+              'rematchRoomCode',
+              'verified',
+              'verificationNote',
+              'updatedAt'
+            ])
+          ) ||
+          // 3. Guest updating own readiness, setup, live state, or finishing race/rematch
+          (
+            request.auth.uid == existing().guestUid &&
+            incoming().guestUid == existing().guestUid &&
+            incoming().participants == existing().participants &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'guestReady',
+              'guestSetup',
+              'guestVehicleSummary',
+              'guestState',
+              'status',
+              'winnerUid',
+              'rematchRoomCode',
+              'verified',
+              'verificationNote',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /raceHistory/{raceId} {
+      allow get: if isVerified() &&
+        isValidId(raceId) &&
+        request.auth.uid in existing().participants;
+
+      allow list: if isVerified() &&
+        request.auth.uid in resource.data.participants;
+
+      allow create: if isVerified() &&
+        isValidId(raceId) &&
+        isValidRaceHistoryEntry(incoming(), raceId) &&
+        request.auth.uid in incoming().participants &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
       allow delete: if false;
     }
   }

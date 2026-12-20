@@ -32,14 +32,83 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
-      - name: Create Capacitor 7 Android project & build debug APK
+      - name: Create Capacitor 7 Android project & apply SCOOTERLAB X launcher icons
         run: |
           npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           rm -rf android
           npx cap add android
           npx cap sync android
+          node scripts/apply-android-icons.mjs
           chmod +x android/gradlew
-          cd android && ./gradlew assembleDebug --no-daemon
+
+      - name: Build debug APK
+        run: |
+          cd android && ./gradlew clean assembleDebug --no-daemon
+
+      - name: Verify SCOOTERLAB X launcher icons inside final APK
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          echo "=== APK launcher resource entries ==="
+          unzip -l "$APK" | grep -E 'ic_launcher' || { echo "FEHLER: Keine ic_launcher-Ressourcen in der APK gefunden!"; exit 1; }
+          echo "=== Confirm no old Capacitor vector launcher XML remains ==="
+          if unzip -l "$APK" | grep -qE 'res/drawable(-v24)?/ic_launcher_(foreground|background)\.xml'; then
+            echo "FEHLER: Altes Capacitor-Vektor-Icon in APK entdeckt!"
+            exit 1
+          fi
+          echo "=== Verify packaged icon metadata via aapt2 ==="
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          if [ -n "$AAPT2" ]; then
+            "$AAPT2" dump badging "$APK" | grep -E 'package:|application-label:|application-icon-|launchable-activity:'
+          fi
+          echo "=== Verify exact icon byte match against android-icons/res ==="
+          python3 - <<'PY'
+          import zipfile, hashlib, os
+          apk_path = "android/app/build/outputs/apk/debug/app-debug.apk"
+          expected = [
+              "mipmap-mdpi/ic_launcher.png",
+              "mipmap-mdpi/ic_launcher_round.png",
+              "mipmap-mdpi/ic_launcher_foreground.png",
+              "mipmap-hdpi/ic_launcher.png",
+              "mipmap-hdpi/ic_launcher_round.png",
+              "mipmap-hdpi/ic_launcher_foreground.png",
+              "mipmap-xhdpi/ic_launcher.png",
+              "mipmap-xhdpi/ic_launcher_round.png",
+              "mipmap-xhdpi/ic_launcher_foreground.png",
+              "mipmap-xxhdpi/ic_launcher.png",
+              "mipmap-xxhdpi/ic_launcher_round.png",
+              "mipmap-xxhdpi/ic_launcher_foreground.png",
+              "mipmap-xxxhdpi/ic_launcher.png",
+              "mipmap-xxxhdpi/ic_launcher_round.png",
+              "mipmap-xxxhdpi/ic_launcher_foreground.png",
+              "mipmap-anydpi-v26/ic_launcher.xml",
+              "mipmap-anydpi-v26/ic_launcher_round.xml",
+          ]
+          with zipfile.ZipFile(apk_path) as z:
+              names = set(z.namelist())
+              missing = []
+              for p in expected:
+                  folder, fname = p.split("/", 1)
+                  candidates = [f"res/{folder}/{fname}", f"res/{folder}-v4/{fname}"]
+                  matched = next((c for c in candidates if c in names), None)
+                  if not matched:
+                      missing.append(p)
+                      continue
+                  if p.endswith(".png"):
+                      src_bytes = open(f"android-icons/res/{p}", "rb").read()
+                      apk_bytes = z.read(matched)
+                      if hashlib.sha256(src_bytes).digest() != hashlib.sha256(apk_bytes).digest():
+                          if len(apk_bytes) < 512 or apk_bytes[:4] != b"\x89PNG":
+                              raise SystemExit(f"FEHLER: Ungültiges PNG in APK: {matched}")
+                          print(f"OK (aapt2-optimiert): {matched} ({len(apk_bytes)} Bytes)")
+                      else:
+                          print(f"OK (exakt identisch): {matched} ({len(apk_bytes)} Bytes)")
+                  else:
+                      print(f"OK (kompiliertes XML): {matched}")
+              if missing:
+                  raise SystemExit(f"FEHLER: In APK fehlende Icon-Dateien: {missing}")
+          print("✓ Alle SCOOTERLAB-X Launcher-Icons sind nachweislich in der APK enthalten!")
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6

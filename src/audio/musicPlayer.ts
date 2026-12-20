@@ -29,6 +29,15 @@ export interface SpotifyPlaylistItem {
   imageUrl: string | null;
 }
 
+export interface SpotifyDeviceItem {
+  id: string;
+  name: string;
+  type: string;
+  isActive: boolean;
+  isRestricted: boolean;
+  volumePercent: number | null;
+}
+
 export interface SpotifyUserInfo {
   displayName: string;
   product: string;
@@ -46,12 +55,22 @@ export interface MusicPlayerState {
   durationSec: number;
   volume: number;
   localTracks: LocalTrackMeta[];
+  spotifyStatusLoaded: boolean;
   spotifyConfigured: boolean;
+  spotifyHasClientId: boolean;
+  spotifyHasClientSecret: boolean;
+  spotifyRedirectUri: string | null;
   spotifyConnected: boolean;
   spotifyUser: SpotifyUserInfo | null;
   spotifyDeviceId: string | null;
+  spotifyActiveDeviceId: string | null;
+  spotifyActiveDeviceName: string | null;
+  spotifyDevices: SpotifyDeviceItem[];
   spotifySdkReady: boolean;
   spotifyError: string | null;
+  spotifySearching: boolean;
+  spotifySearchExecuted: boolean;
+  spotifyLoadingPlaylists: boolean;
   spotifyPlaylists: SpotifyPlaylistItem[];
   spotifyTracks: SpotifyTrackItem[];
   activePlaylistId: string | null;
@@ -109,6 +128,28 @@ function loadSavedVolume(): number {
   return 0.72;
 }
 
+interface SpotifyApiErrorPayload {
+  error?: { message?: string; reason?: string } | string;
+  reason?: string;
+}
+
+async function readSpotifyError(res: Response): Promise<{ message: string; reason?: string }> {
+  const errData = (await res.json().catch(() => ({}))) as SpotifyApiErrorPayload;
+  if (typeof errData.error === 'string' && errData.error.trim()) {
+    return { message: errData.error, reason: errData.reason };
+  }
+  if (errData.error && typeof errData.error === 'object' && errData.error.message) {
+    return {
+      message: errData.error.message,
+      reason: errData.error.reason || errData.reason,
+    };
+  }
+  return {
+    message: `Spotify Fehler (HTTP ${res.status}).`,
+    reason: errData.reason,
+  };
+}
+
 class BackgroundMusicController {
   private audioEl: HTMLAudioElement | null = null;
   private activeObjectUrl: string | null = null;
@@ -130,12 +171,22 @@ class BackgroundMusicController {
     durationSec: 0,
     volume: loadSavedVolume(),
     localTracks: [],
+    spotifyStatusLoaded: false,
     spotifyConfigured: false,
+    spotifyHasClientId: false,
+    spotifyHasClientSecret: false,
+    spotifyRedirectUri: null,
     spotifyConnected: false,
     spotifyUser: null,
     spotifyDeviceId: null,
+    spotifyActiveDeviceId: null,
+    spotifyActiveDeviceName: null,
+    spotifyDevices: [],
     spotifySdkReady: false,
     spotifyError: null,
+    spotifySearching: false,
+    spotifySearchExecuted: false,
+    spotifyLoadingPlaylists: false,
     spotifyPlaylists: [],
     spotifyTracks: [],
     activePlaylistId: null,
@@ -157,12 +208,58 @@ class BackgroundMusicController {
     return this.state;
   }
 
+  clearSpotifyError() {
+    if (!this.state.spotifyError) return;
+    this.state = { ...this.state, spotifyError: null };
+    this.emit();
+  }
+
   private emit() {
     const snap = { ...this.state };
     for (const listener of this.listeners) {
       listener(snap);
     }
     this.syncMediaSession();
+  }
+
+  private isSdkActiveTarget(): boolean {
+    if (!this.spotifyPlayer || !this.state.spotifySdkReady || !this.state.spotifyDeviceId) {
+      return false;
+    }
+    return (
+      !this.state.spotifyActiveDeviceId ||
+      this.state.spotifyActiveDeviceId === this.state.spotifyDeviceId
+    );
+  }
+
+  private getTargetSpotifyDeviceId(): string | undefined {
+    if (this.state.spotifyActiveDeviceId) return this.state.spotifyActiveDeviceId;
+    if (this.state.spotifySdkReady && this.state.spotifyDeviceId) return this.state.spotifyDeviceId;
+    const firstActive = this.state.spotifyDevices.find((d) => d.isActive);
+    if (firstActive) return firstActive.id;
+    return this.state.spotifyDevices[0]?.id || undefined;
+  }
+
+  private handleUnauthorized(message?: string) {
+    this.stopSpotifyPolling();
+    if (this.spotifyPlayer) {
+      this.spotifyPlayer.disconnect();
+      this.spotifyPlayer = null;
+    }
+    this.sdkRequested = false;
+    this.state = {
+      ...this.state,
+      spotifyConnected: false,
+      spotifyUser: null,
+      spotifyDeviceId: null,
+      spotifyActiveDeviceId: null,
+      spotifyActiveDeviceName: null,
+      spotifyDevices: [],
+      spotifySdkReady: false,
+      spotifyError: message || 'Spotify-Sitzung abgelaufen. Bitte erneut verbinden.',
+      isPlaying: this.state.source === 'spotify' ? false : this.state.isPlaying,
+    };
+    this.emit();
   }
 
   private ensureAudioElement(): HTMLAudioElement {
@@ -265,7 +362,7 @@ class BackgroundMusicController {
     this.state = { ...this.state, source, isPlaying: false };
     this.emit();
     if (source === 'spotify' && this.state.spotifyConnected) {
-      void this.refreshSpotifyPlaybackState();
+      void Promise.all([this.refreshSpotifyPlaybackState(), this.loadSpotifyDevices()]);
     }
   }
 
@@ -279,21 +376,25 @@ class BackgroundMusicController {
     if (this.audioEl) {
       this.audioEl.volume = clamped;
     }
-    if (this.spotifyPlayer) {
-      void this.spotifyPlayer.setVolume(clamped).catch(() => {});
-    } else if (this.state.source === 'spotify' && this.state.spotifyConnected) {
-      void fetch('/api/spotify/player/volume', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          volumePercent: Math.round(clamped * 100),
-          deviceId: this.state.spotifyDeviceId || undefined,
-        }),
-      }).catch(() => {});
-    }
     this.state = { ...this.state, volume: clamped };
     this.emit();
+
+    if (this.state.source !== 'spotify' || !this.state.spotifyConnected) return;
+
+    if (this.isSdkActiveTarget() && this.spotifyPlayer) {
+      void this.spotifyPlayer.setVolume(clamped).catch(() => {});
+    } else {
+      const targetId = this.getTargetSpotifyDeviceId();
+      void this.postSpotify('/api/spotify/player/volume', {
+        volumePercent: Math.round(clamped * 100),
+        deviceId: targetId,
+      }).then((resp) => {
+        if (!resp.ok && resp.reason !== 'NO_ACTIVE_DEVICE') {
+          this.state = { ...this.state, spotifyError: resp.error || null };
+          this.emit();
+        }
+      });
+    }
   }
 
   async addLocalFiles(fileList: FileList | File[]): Promise<{ added: number; error?: string }> {
@@ -440,18 +541,31 @@ class BackgroundMusicController {
     }
 
     if (!this.state.spotifyConnected) return;
-    if (this.spotifyPlayer) {
-      await this.spotifyPlayer.togglePlay().catch(() => {});
-      return;
+    if (this.isSdkActiveTarget() && this.spotifyPlayer) {
+      try {
+        await this.spotifyPlayer.togglePlay();
+        window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+        return;
+      } catch {
+        // Fallback to Web API below
+      }
     }
+
     if (this.state.isPlaying) {
       await this.pauseSpotify();
     } else {
-      await this.postSpotify('/api/spotify/player/play', {
-        deviceId: this.state.spotifyDeviceId || undefined,
+      const targetId = this.getTargetSpotifyDeviceId();
+      const resp = await this.postSpotify('/api/spotify/player/play', {
+        deviceId: targetId,
       });
-      this.state = { ...this.state, isPlaying: true };
-      this.emit();
+      if (!resp.ok) {
+        this.state = { ...this.state, spotifyError: resp.error || 'Wiedergabe konnte nicht gestartet werden.' };
+        this.emit();
+      } else {
+        this.state = { ...this.state, isPlaying: true, spotifyError: null };
+        this.emit();
+        window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+      }
     }
   }
 
@@ -470,13 +584,21 @@ class BackgroundMusicController {
     const posMs = Math.round(clamped * 1000);
     this.state = { ...this.state, positionSec: clamped };
     this.emit();
-    if (this.spotifyPlayer) {
-      await this.spotifyPlayer.seek(posMs).catch(() => {});
-    } else {
-      await this.postSpotify('/api/spotify/player/seek', {
-        positionMs: posMs,
-        deviceId: this.state.spotifyDeviceId || undefined,
-      });
+    if (this.isSdkActiveTarget() && this.spotifyPlayer) {
+      try {
+        await this.spotifyPlayer.seek(posMs);
+        return;
+      } catch {
+        // Fallback to Web API below
+      }
+    }
+    const resp = await this.postSpotify('/api/spotify/player/seek', {
+      positionMs: posMs,
+      deviceId: this.getTargetSpotifyDeviceId(),
+    });
+    if (!resp.ok) {
+      this.state = { ...this.state, spotifyError: resp.error || 'Position konnte nicht geändert werden.' };
+      this.emit();
     }
   }
 
@@ -494,13 +616,25 @@ class BackgroundMusicController {
       return;
     }
     if (!this.state.spotifyConnected) return;
-    if (this.spotifyPlayer) {
-      await this.spotifyPlayer.nextTrack().catch(() => {});
+    if (this.isSdkActiveTarget() && this.spotifyPlayer) {
+      try {
+        await this.spotifyPlayer.nextTrack();
+        window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+        return;
+      } catch {
+        // Fallback to Web API
+      }
+    }
+    const resp = await this.postSpotify('/api/spotify/player/next', {
+      deviceId: this.getTargetSpotifyDeviceId(),
+    });
+    if (!resp.ok) {
+      this.state = { ...this.state, spotifyError: resp.error || 'Konnte nicht zum nächsten Titel springen.' };
+      this.emit();
     } else {
-      await this.postSpotify('/api/spotify/player/next', {
-        deviceId: this.state.spotifyDeviceId || undefined,
-      });
-      window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+      this.state = { ...this.state, spotifyError: null };
+      this.emit();
+      window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 400);
     }
   }
 
@@ -522,13 +656,25 @@ class BackgroundMusicController {
       await this.seekTo(0);
       return;
     }
-    if (this.spotifyPlayer) {
-      await this.spotifyPlayer.previousTrack().catch(() => {});
+    if (this.isSdkActiveTarget() && this.spotifyPlayer) {
+      try {
+        await this.spotifyPlayer.previousTrack();
+        window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+        return;
+      } catch {
+        // Fallback to Web API
+      }
+    }
+    const resp = await this.postSpotify('/api/spotify/player/previous', {
+      deviceId: this.getTargetSpotifyDeviceId(),
+    });
+    if (!resp.ok) {
+      this.state = { ...this.state, spotifyError: resp.error || 'Konnte nicht zum vorherigen Titel springen.' };
+      this.emit();
     } else {
-      await this.postSpotify('/api/spotify/player/previous', {
-        deviceId: this.state.spotifyDeviceId || undefined,
-      });
-      window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 350);
+      this.state = { ...this.state, spotifyError: null };
+      this.emit();
+      window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 400);
     }
   }
 
@@ -537,23 +683,41 @@ class BackgroundMusicController {
   async refreshSpotifyStatus(): Promise<boolean> {
     try {
       const res = await fetch('/api/auth/status', { credentials: 'include' });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        this.state = {
+          ...this.state,
+          spotifyStatusLoaded: true,
+          spotifyError: `Spotify-Status konnte nicht geprüft werden (HTTP ${res.status}).`,
+        };
+        this.emit();
+        return false;
+      }
       const data = (await res.json()) as {
         connected?: boolean;
         configured?: boolean;
+        hasClientId?: boolean;
+        hasClientSecret?: boolean;
+        redirectUri?: string;
+        authError?: string;
       };
       const connected = Boolean(data.connected);
       const configured = Boolean(data.configured);
       this.state = {
         ...this.state,
+        spotifyStatusLoaded: true,
         spotifyConfigured: configured,
+        spotifyHasClientId: Boolean(data.hasClientId ?? configured),
+        spotifyHasClientSecret: Boolean(data.hasClientSecret ?? configured),
+        spotifyRedirectUri: data.redirectUri || null,
         spotifyConnected: connected,
+        ...(data.authError && !connected ? { spotifyError: data.authError } : {}),
       };
       this.emit();
 
       if (connected) {
         await Promise.all([
           this.loadSpotifyProfile(),
+          this.loadSpotifyDevices(),
           this.loadSpotifyPlaylists(),
           this.refreshSpotifyPlaybackState(),
         ]);
@@ -564,6 +728,12 @@ class BackgroundMusicController {
       }
       return connected;
     } catch {
+      this.state = {
+        ...this.state,
+        spotifyStatusLoaded: true,
+        spotifyError: 'Server für Spotify-Status nicht erreichbar.',
+      };
+      this.emit();
       return false;
     }
   }
@@ -571,7 +741,17 @@ class BackgroundMusicController {
   private async loadSpotifyProfile() {
     try {
       const res = await fetch('/api/spotify/me', { credentials: 'include' });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.handleUnauthorized(err.message);
+        return;
+      }
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifyError: err.message };
+        this.emit();
+        return;
+      }
       const me = (await res.json()) as {
         display_name?: string;
         product?: string;
@@ -587,14 +767,120 @@ class BackgroundMusicController {
       };
       this.emit();
     } catch {
-      // ignore
+      this.state = {
+        ...this.state,
+        spotifyError: 'Spotify-Profil konnte nicht geladen werden (Netzwerkfehler).',
+      };
+      this.emit();
     }
   }
 
+  async loadSpotifyDevices() {
+    if (!this.state.spotifyConnected) return;
+    try {
+      const res = await fetch('/api/spotify/devices', { credentials: 'include' });
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.handleUnauthorized(err.message);
+        return;
+      }
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifyError: err.message };
+        this.emit();
+        return;
+      }
+      const data = (await res.json()) as {
+        devices?: Array<{
+          id?: string;
+          name?: string;
+          type?: string;
+          is_active?: boolean;
+          is_restricted?: boolean;
+          volume_percent?: number | null;
+        }>;
+      };
+      const devices: SpotifyDeviceItem[] = (data.devices || [])
+        .filter((d): d is typeof d & { id: string } => Boolean(d.id))
+        .map((d) => ({
+          id: d.id,
+          name: d.name || 'Spotify-Gerät',
+          type: d.type || 'Unknown',
+          isActive: Boolean(d.is_active),
+          isRestricted: Boolean(d.is_restricted),
+          volumePercent: typeof d.volume_percent === 'number' ? d.volume_percent : null,
+        }));
+      const active = devices.find((d) => d.isActive);
+      this.state = {
+        ...this.state,
+        spotifyDevices: devices,
+        ...(active
+          ? {
+              spotifyActiveDeviceId: active.id,
+              spotifyActiveDeviceName: active.name,
+            }
+          : !this.state.spotifyActiveDeviceId && this.state.spotifyDeviceId
+            ? {
+                spotifyActiveDeviceId: this.state.spotifyDeviceId,
+                spotifyActiveDeviceName: 'SCOOTERLAB X Garage Player',
+              }
+            : {}),
+      };
+      this.emit();
+    } catch {
+      // keep existing device list on transient fetch hiccup
+    }
+  }
+
+  async transferSpotifyPlayback(deviceId: string, startPlaying = false): Promise<boolean> {
+    if (!deviceId) return false;
+    const resp = await this.postSpotify('/api/spotify/player/transfer', {
+      deviceId,
+      play: startPlaying,
+    });
+    if (!resp.ok) {
+      this.state = {
+        ...this.state,
+        spotifyError: resp.error || 'Gerätewechsel zu Spotify fehlgeschlagen.',
+      };
+      this.emit();
+      return false;
+    }
+    const dev = this.state.spotifyDevices.find((d) => d.id === deviceId);
+    this.state = {
+      ...this.state,
+      spotifyActiveDeviceId: deviceId,
+      spotifyActiveDeviceName:
+        dev?.name ||
+        (deviceId === this.state.spotifyDeviceId ? 'SCOOTERLAB X Garage Player' : 'Spotify-Gerät'),
+      spotifyError: null,
+    };
+    this.emit();
+    window.setTimeout(() => void this.loadSpotifyDevices(), 400);
+    return true;
+  }
+
   async loadSpotifyPlaylists() {
+    this.state = { ...this.state, spotifyLoadingPlaylists: true };
+    this.emit();
     try {
       const res = await fetch('/api/spotify/playlists', { credentials: 'include' });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifyLoadingPlaylists: false };
+        this.handleUnauthorized(err.message);
+        return;
+      }
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        this.state = {
+          ...this.state,
+          spotifyLoadingPlaylists: false,
+          spotifyError: err.message,
+        };
+        this.emit();
+        return;
+      }
       const data = (await res.json()) as {
         items?: Array<{
           id: string;
@@ -609,24 +895,50 @@ class BackgroundMusicController {
         trackCount: pl.tracks?.total ?? 0,
         imageUrl: pl.images?.[0]?.url || null,
       }));
-      this.state = { ...this.state, spotifyPlaylists: playlists };
+      this.state = {
+        ...this.state,
+        spotifyLoadingPlaylists: false,
+        spotifyPlaylists: playlists,
+      };
       this.emit();
       if (playlists.length > 0 && this.state.spotifyTracks.length === 0) {
         await this.selectSpotifyPlaylist(playlists[0].id);
       }
     } catch {
-      // ignore
+      this.state = {
+        ...this.state,
+        spotifyLoadingPlaylists: false,
+        spotifyError: 'Playlists konnten nicht geladen werden (Netzwerkfehler).',
+      };
+      this.emit();
     }
   }
 
   async selectSpotifyPlaylist(playlistId: string) {
-    this.state = { ...this.state, activePlaylistId: playlistId, spotifyError: null };
+    this.state = {
+      ...this.state,
+      activePlaylistId: playlistId,
+      spotifyError: null,
+      spotifySearchExecuted: false,
+      spotifySearching: true,
+    };
     this.emit();
     try {
       const res = await fetch(`/api/spotify/playlists/${encodeURIComponent(playlistId)}/tracks`, {
         credentials: 'include',
       });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifySearching: false };
+        this.handleUnauthorized(err.message);
+        return;
+      }
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifySearching: false, spotifyError: err.message };
+        this.emit();
+        return;
+      }
       const data = (await res.json()) as {
         items?: Array<{
           track?: {
@@ -652,22 +964,45 @@ class BackgroundMusicController {
           durationSec: (t.duration_ms || 0) / 1000,
         });
       }
-      this.state = { ...this.state, spotifyTracks: tracks };
+      this.state = { ...this.state, spotifySearching: false, spotifyTracks: tracks };
       this.emit();
     } catch {
-      // ignore
+      this.state = {
+        ...this.state,
+        spotifySearching: false,
+        spotifyError: 'Playlist-Titel konnten nicht geladen werden (Netzwerkfehler).',
+      };
+      this.emit();
     }
   }
 
   async searchSpotifyTracks(query: string) {
-    if (!query.trim()) return;
-    this.state = { ...this.state, activePlaylistId: null, spotifyError: null };
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    this.state = {
+      ...this.state,
+      activePlaylistId: null,
+      spotifyError: null,
+      spotifySearching: true,
+      spotifySearchExecuted: true,
+    };
     this.emit();
     try {
-      const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(query.trim())}`, {
+      const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(trimmed)}`, {
         credentials: 'include',
       });
-      if (!res.ok) return;
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifySearching: false };
+        this.handleUnauthorized(err.message);
+        return;
+      }
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        this.state = { ...this.state, spotifySearching: false, spotifyError: err.message };
+        this.emit();
+        return;
+      }
       const data = (await res.json()) as {
         tracks?: {
           items?: Array<{
@@ -688,10 +1023,15 @@ class BackgroundMusicController {
         albumArtUrl: t.album?.images?.[0]?.url || null,
         durationSec: (t.duration_ms || 0) / 1000,
       }));
-      this.state = { ...this.state, spotifyTracks: tracks };
+      this.state = { ...this.state, spotifySearching: false, spotifyTracks: tracks };
       this.emit();
     } catch {
-      // ignore
+      this.state = {
+        ...this.state,
+        spotifySearching: false,
+        spotifyError: 'Spotify-Suche fehlgeschlagen (Netzwerkfehler).',
+      };
+      this.emit();
     }
   }
 
@@ -712,22 +1052,38 @@ class BackgroundMusicController {
     };
     this.emit();
 
-    const resp = await this.postSpotify('/api/spotify/player/play', {
+    const targetId = this.getTargetSpotifyDeviceId();
+    let resp = await this.postSpotify('/api/spotify/player/play', {
       uris: [track.uri],
-      deviceId: this.state.spotifyDeviceId || undefined,
+      deviceId: targetId,
     });
+
+    // If Spotify reports no active device, attempt one automatic transfer + retry
+    if (!resp.ok && resp.reason === 'NO_ACTIVE_DEVICE' && targetId) {
+      const transferred = await this.transferSpotifyPlayback(targetId, false);
+      if (transferred) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        resp = await this.postSpotify('/api/spotify/player/play', {
+          uris: [track.uri],
+          deviceId: targetId,
+        });
+      }
+    }
+
     if (!resp.ok) {
       this.state = {
         ...this.state,
+        isPlaying: false,
         spotifyError:
           resp.error ||
-          'Kein aktives Spotify-Gerät gefunden. Bitte Spotify Premium aktivieren oder Spotify-App öffnen.',
+          'Kein aktives Spotify-Gerät gefunden. Wähle oben ein Gerät aus oder öffne kurz die Spotify-App.',
       };
       this.emit();
     } else {
-      this.state = { ...this.state, isPlaying: true };
+      this.state = { ...this.state, isPlaying: true, spotifyError: null };
       this.emit();
       window.setTimeout(() => void this.refreshSpotifyPlaybackState(), 400);
+      window.setTimeout(() => void this.loadSpotifyDevices(), 600);
     }
   }
 
@@ -737,15 +1093,20 @@ class BackgroundMusicController {
       this.spotifyPlayer.disconnect();
       this.spotifyPlayer = null;
     }
+    this.sdkRequested = false;
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     this.state = {
       ...this.state,
       spotifyConnected: false,
       spotifyUser: null,
       spotifyDeviceId: null,
+      spotifyActiveDeviceId: null,
+      spotifyActiveDeviceName: null,
+      spotifyDevices: [],
       spotifySdkReady: false,
       spotifyPlaylists: [],
       spotifyTracks: [],
+      spotifySearchExecuted: false,
       activePlaylistId: null,
       spotifyError: null,
       ...(this.state.source === 'spotify'
@@ -765,14 +1126,20 @@ class BackgroundMusicController {
   }
 
   private async pauseSpotify() {
-    await this.postSpotify('/api/spotify/player/pause', {
-      deviceId: this.state.spotifyDeviceId || undefined,
+    const resp = await this.postSpotify('/api/spotify/player/pause', {
+      deviceId: this.getTargetSpotifyDeviceId(),
     });
+    if (!resp.ok && resp.reason !== 'NO_ACTIVE_DEVICE') {
+      this.state = { ...this.state, spotifyError: resp.error || null };
+    }
     this.state = { ...this.state, isPlaying: false };
     this.emit();
   }
 
-  private async postSpotify(url: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+  private async postSpotify(
+    url: string,
+    body: Record<string, unknown>
+  ): Promise<{ ok: boolean; error?: string; reason?: string; status?: number }> {
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -780,26 +1147,35 @@ class BackgroundMusicController {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (res.ok) return { ok: true };
-      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string } | string };
-      const msg =
-        typeof errData.error === 'string'
-          ? errData.error
-          : errData.error?.message || `Spotify Fehler (${res.status})`;
-      return { ok: false, error: msg };
+      if (res.ok) return { ok: true, status: res.status };
+      const err = await readSpotifyError(res);
+      if (res.status === 401) {
+        this.handleUnauthorized(err.message);
+      }
+      return { ok: false, error: err.message, reason: err.reason, status: res.status };
     } catch {
-      return { ok: false, error: 'Netzwerkfehler bei Spotify-Anfrage.' };
+      return { ok: false, error: 'Netzwerkfehler bei der Spotify-Anfrage.' };
     }
   }
 
-  private async refreshSpotifyPlaybackState() {
+  async refreshSpotifyPlaybackState() {
     if (!this.state.spotifyConnected) return;
     try {
       const res = await fetch('/api/spotify/player/state', { credentials: 'include' });
+      if (res.status === 401) {
+        const err = await readSpotifyError(res);
+        this.handleUnauthorized(err.message);
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as {
+        active?: boolean;
         is_playing?: boolean;
         progress_ms?: number;
+        device?: {
+          id?: string;
+          name?: string;
+        };
         item?: {
           id?: string;
           uri?: string;
@@ -807,9 +1183,26 @@ class BackgroundMusicController {
           duration_ms?: number;
           artists?: Array<{ name: string }>;
           album?: { images?: Array<{ url: string }> };
-        };
+        } | null;
       };
-      if (!data.item || this.state.source !== 'spotify') return;
+      if (data.device?.id) {
+        this.state = {
+          ...this.state,
+          spotifyActiveDeviceId: data.device.id,
+          spotifyActiveDeviceName: data.device.name || this.state.spotifyActiveDeviceName,
+        };
+      }
+      if (!data.item) {
+        if (this.state.source === 'spotify' && data.active === false && this.state.isPlaying) {
+          this.state = { ...this.state, isPlaying: false };
+          this.emit();
+        }
+        return;
+      }
+      if (this.state.source !== 'spotify') {
+        this.emit();
+        return;
+      }
       this.state = {
         ...this.state,
         isPlaying: Boolean(data.is_playing),
@@ -822,12 +1215,14 @@ class BackgroundMusicController {
       };
       this.emit();
     } catch {
-      // ignore polling hiccups
+      // ignore transient polling hiccups
     }
   }
 
   private initSpotifyWebPlaybackSdk() {
     if (this.sdkRequested || typeof window === 'undefined') return;
+    // Skip browser Web Playback SDK only if we definitely know user is Free
+    if (this.state.spotifyUser && this.state.spotifyUser.product !== 'premium') return;
     this.sdkRequested = true;
 
     const createPlayer = () => {
@@ -837,7 +1232,14 @@ class BackgroundMusicController {
         volume: this.state.volume,
         getOAuthToken: (cb) => {
           void fetch('/api/spotify/token', { credentials: 'include' })
-            .then((r) => (r.ok ? r.json() : null))
+            .then(async (r) => {
+              if (r.status === 401) {
+                const err = await readSpotifyError(r);
+                this.handleUnauthorized(err.message);
+                return null;
+              }
+              return r.ok ? r.json() : null;
+            })
             .then((d: { accessToken?: string } | null) => {
               if (d?.accessToken) cb(d.accessToken);
             })
@@ -847,8 +1249,19 @@ class BackgroundMusicController {
 
       player.addListener('ready', (payload) => {
         const deviceId = (payload as { device_id?: string })?.device_id || null;
-        this.state = { ...this.state, spotifyDeviceId: deviceId, spotifySdkReady: true };
+        this.state = {
+          ...this.state,
+          spotifyDeviceId: deviceId,
+          spotifySdkReady: Boolean(deviceId),
+          ...(!this.state.spotifyActiveDeviceId && deviceId
+            ? {
+                spotifyActiveDeviceId: deviceId,
+                spotifyActiveDeviceName: 'SCOOTERLAB X Garage Player',
+              }
+            : {}),
+        };
         this.emit();
+        void this.loadSpotifyDevices();
       });
 
       player.addListener('not_ready', () => {
@@ -877,10 +1290,42 @@ class BackgroundMusicController {
         this.emit();
       });
 
+      player.addListener('initialization_error', (payload) => {
+        const msg = (payload as { message?: string })?.message;
+        this.state = {
+          ...this.state,
+          spotifySdkReady: false,
+          spotifyError: msg
+            ? `Browser-Player nicht verfügbar (${msg}). Nutze stattdessen die Spotify-App per Geräteauswahl.`
+            : 'Browser-Player wird von diesem Browser nicht unterstützt. Nutze Spotify Connect.',
+        };
+        this.emit();
+      });
+
+      player.addListener('authentication_error', (payload) => {
+        const msg = (payload as { message?: string })?.message;
+        this.handleUnauthorized(
+          msg ? `Spotify-Authentifizierung fehlgeschlagen: ${msg}` : undefined
+        );
+      });
+
       player.addListener('account_error', () => {
         this.state = {
           ...this.state,
-          spotifyError: 'Web Playback im Browser erfordert Spotify Premium. Du kannst aber über Spotify Connect steuern.',
+          spotifySdkReady: false,
+          spotifyError:
+            'Direkte Browser-Wiedergabe erfordert Spotify Premium. Du kannst weiterhin suchen und verbundene Geräte nutzen.',
+        };
+        this.emit();
+      });
+
+      player.addListener('playback_error', (payload) => {
+        const msg = (payload as { message?: string })?.message;
+        this.state = {
+          ...this.state,
+          spotifyError: msg
+            ? `Spotify Wiedergabefehler: ${msg}`
+            : 'Spotify Wiedergabefehler aufgetreten.',
         };
         this.emit();
       });

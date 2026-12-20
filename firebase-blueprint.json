@@ -135,6 +135,255 @@
         "setupScore",
         "updatedAt"
       ]
+    },
+    "SocialProfile": {
+      "title": "SocialProfile",
+      "description": "Verified player public social presence profile (no email or PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 18, "pattern": "^[a-zA-Z0-9_]{3,18}$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 18, "pattern": "^[a-z0-9_]{3,18}$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "photoUrl": { "type": "string", "maxLength": 512 },
+        "status": { "type": "string", "enum": ["online", "offline"] },
+        "activity": { "type": "string", "enum": ["garage", "tuning", "dyno", "drive", "drag"] },
+        "vehicleName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "peakPs": { "type": "number" },
+        "topSpeedKmh": { "type": "number" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "usernameLower",
+        "displayName",
+        "avatarColor",
+        "photoUrl",
+        "status",
+        "activity",
+        "vehicleName",
+        "peakPs",
+        "topSpeedKmh",
+        "lastSeenAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameEntry": {
+      "title": "UsernameEntry",
+      "description": "Exact-match unique username reservation mapping lowercase username to UID.",
+      "type": "object",
+      "properties": {
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 18, "pattern": "^[a-z0-9_]{3,18}$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 18, "pattern": "^[a-zA-Z0-9_]{3,18}$" },
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usernameLower", "username", "uid", "displayName", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pending, accepted, or declined friend request between two verified users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 9, "maxLength": 257 },
+        "fromUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "fromDisplayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "toUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "toDisplayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "toUid",
+        "fromUsername",
+        "fromDisplayName",
+        "toUsername",
+        "toDisplayName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed mutual friendship between two verified players.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 9, "maxLength": 257 },
+        "participants": { "type": "array" },
+        "userA": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "userAUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "userAName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "userB": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "userBUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "userBName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "participants",
+        "userA",
+        "userAUsername",
+        "userAName",
+        "userB",
+        "userBUsername",
+        "userBName",
+        "createdAt"
+      ]
+    },
+    "RaceInvite": {
+      "title": "RaceInvite",
+      "description": "Direct online Drag Race room invitation sent to a friend.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "roomCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "fromUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "fromName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "fromVehicle": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "trackDistanceM": { "type": "integer", "enum": [200, 400] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "fromUid",
+        "fromUsername",
+        "fromName",
+        "fromVehicle",
+        "toUid",
+        "trackDistanceM",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaceRoom": {
+      "title": "RaceRoom",
+      "description": "Live 1v1 online drag race room syncing setups, ready state, start tree, telemetry, and results.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "participants": { "type": "array" },
+        "hostUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "hostUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "hostReady": { "type": "boolean" },
+        "hostSetup": { "type": "object" },
+        "hostVehicleSummary": { "type": "object" },
+        "hostState": { "type": "object" },
+        "guestUid": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 28 },
+        "guestUsername": { "type": "string", "maxLength": 18 },
+        "guestReady": { "type": "boolean" },
+        "guestSetup": { "type": "object" },
+        "guestVehicleSummary": { "type": "object" },
+        "guestState": { "type": "object" },
+        "trackDistanceM": { "type": "integer", "enum": [200, 400] },
+        "status": { "type": "string", "enum": ["waiting", "ready", "countdown", "racing", "finished", "cancelled"] },
+        "startAtMs": { "type": "number" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "rematchRoomCode": { "type": "string", "maxLength": 6 },
+        "verified": { "type": "string", "enum": ["none", "physics", "server"] },
+        "verificationNote": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode",
+        "participants",
+        "hostUid",
+        "hostName",
+        "hostUsername",
+        "hostReady",
+        "hostSetup",
+        "hostVehicleSummary",
+        "hostState",
+        "guestUid",
+        "guestName",
+        "guestUsername",
+        "guestReady",
+        "guestSetup",
+        "guestVehicleSummary",
+        "guestState",
+        "trackDistanceM",
+        "status",
+        "startAtMs",
+        "winnerUid",
+        "rematchRoomCode",
+        "verified",
+        "verificationNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaceHistoryEntry": {
+      "title": "RaceHistoryEntry",
+      "description": "Completed online 1v1 Drag Race match record shared by both participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "roomCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "participants": { "type": "array" },
+        "hostUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "hostVehicle": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "hostPeakPs": { "type": "number" },
+        "hostTimeS": { "type": "number" },
+        "hostTopSpeedKmh": { "type": "number" },
+        "hostReactionMs": { "type": "number" },
+        "hostFalseStart": { "type": "boolean" },
+        "guestUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "guestName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "guestVehicle": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "guestPeakPs": { "type": "number" },
+        "guestTimeS": { "type": "number" },
+        "guestTopSpeedKmh": { "type": "number" },
+        "guestReactionMs": { "type": "number" },
+        "guestFalseStart": { "type": "boolean" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "trackDistanceM": { "type": "integer", "enum": [200, 400] },
+        "verified": { "type": "string", "enum": ["none", "physics", "server"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "participants",
+        "hostUid",
+        "hostName",
+        "hostVehicle",
+        "hostPeakPs",
+        "hostTimeS",
+        "hostTopSpeedKmh",
+        "hostReactionMs",
+        "hostFalseStart",
+        "guestUid",
+        "guestName",
+        "guestVehicle",
+        "guestPeakPs",
+        "guestTimeS",
+        "guestTopSpeedKmh",
+        "guestReactionMs",
+        "guestFalseStart",
+        "winnerUid",
+        "trackDistanceM",
+        "verified",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -161,6 +410,34 @@
     "/leaderboard/{uid}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Public leaderboard entries containing only display name, setup specs, and score."
+    },
+    "/socialProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/SocialProfile" },
+      "description": "Verified players' live online status, activity, username, and active vehicle summary."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameEntry" },
+      "description": "Unique lowercase username reservations for exact-match friend search."
+    },
+    "/friendRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests accessible strictly to sender and recipient."
+    },
+    "/friendships/{pairId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Mutual friendships accessible strictly to the two participants."
+    },
+    "/raceInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RaceInvite" },
+      "description": "Direct Drag Race room invitations between friends."
+    },
+    "/raceRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/RaceRoom" },
+      "description": "Active 1v1 online drag race rooms synced in real time via onSnapshot."
+    },
+    "/raceHistory/{raceId}": {
+      "schema": { "$ref": "#/entities/RaceHistoryEntry" },
+      "description": "Completed online drag race results readable only by participants."
     }
   }
 }
