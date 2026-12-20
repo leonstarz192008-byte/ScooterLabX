@@ -10,7 +10,7 @@ import {
 } from '../physics/engine';
 import { PartCategory, SimInputs, TuningSetup } from '../types/scooter';
 
-export type SocialActivity = 'garage' | 'tuning' | 'dyno' | 'drive' | 'drag';
+export type SocialActivity = 'garage' | 'tuning' | 'dyno' | 'drive' | 'drag' | 'openworld';
 
 export const ALLOWED_TRACK_DISTANCES = [200, 400] as const;
 export type TrackDistanceM = (typeof ALLOWED_TRACK_DISTANCES)[number];
@@ -18,6 +18,8 @@ export type TrackDistanceM = (typeof ALLOWED_TRACK_DISTANCES)[number];
 export const PRESENCE_ONLINE_WINDOW_MS = 150_000;
 export const PRESENCE_HEARTBEAT_MS = 90_000;
 export const RACE_TELEMETRY_INTERVAL_MS = 350;
+export const OPEN_WORLD_SYNC_INTERVAL_MS = 160;
+export const OPEN_WORLD_PLAYER_STALE_MS = 25_000;
 
 export const ALL_PART_CATEGORIES: PartCategory[] = [
   'cylinder',
@@ -102,6 +104,8 @@ export function formatActivityLabel(activity: SocialActivity | string | undefine
       return 'Am Prüfstand';
     case 'drive':
       return 'Auf Testfahrt';
+    case 'openworld':
+      return 'In der Open World';
     case 'drag':
       return 'Im Drag Race';
     case 'garage':

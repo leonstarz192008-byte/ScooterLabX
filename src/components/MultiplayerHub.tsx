@@ -3,10 +3,15 @@ import {
   Bell,
   Check,
   Copy,
+  ExternalLink,
   Flag,
+  Globe2,
   History,
+  Lock,
   LogIn,
   LogOut,
+  Music2,
+  Play,
   Plus,
   Search,
   Send,
@@ -17,13 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { SocialMultiplayerApi } from '../hooks/useSocialMultiplayer';
+import { musicPlayer } from '../audio/musicPlayer';
+import { FriendshipDoc, SocialMultiplayerApi } from '../hooks/useSocialMultiplayer';
 import { formatActivityLabel, TrackDistanceM } from '../multiplayer/dragPhysics';
 import { OnlineRaceVisualState } from '../three/ScooterViewport';
 import { SimState } from '../types/scooter';
 import { DragRaceTrack } from './DragRaceTrack';
 
-export type MultiplayerTab = 'race' | 'friends' | 'invites' | 'history';
+export type MultiplayerTab = 'openworld' | 'race' | 'friends' | 'invites' | 'history';
 
 interface MultiplayerHubProps {
   open: boolean;
@@ -32,6 +38,8 @@ interface MultiplayerHubProps {
   social: SocialMultiplayerApi;
   onlineRaceRef: React.MutableRefObject<OnlineRaceVisualState | null>;
   simStateRef: React.MutableRefObject<SimState>;
+  onEnterOpenWorld?: () => void;
+  onSuggestSongToFriend?: (friend: FriendshipDoc) => void;
 }
 
 export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
@@ -41,6 +49,8 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
   social,
   onlineRaceRef,
   simStateRef,
+  onEnterOpenWorld,
+  onSuggestSongToFriend,
 }) => {
   const [tab, setTab] = useState<MultiplayerTab>(initialTab);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
@@ -50,6 +60,9 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
   const [displayNameInput, setDisplayNameInput] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [worldNameInput, setWorldNameInput] = useState('');
+  const [worldPrivate, setWorldPrivate] = useState(false);
+  const [worldCodeInput, setWorldCodeInput] = useState('');
   const [selectedDistance, setSelectedDistance] = useState<TrackDistanceM>(200);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -87,12 +100,13 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
   };
 
   const tabs: Array<{ id: MultiplayerTab; label: string; shortLabel: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'race', label: 'Drag Race Online', shortLabel: 'Drag Race', icon: <Flag className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'openworld', label: 'Open World', shortLabel: 'World', icon: <Globe2 className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'race', label: 'Drag Race', shortLabel: 'Drag Race', icon: <Flag className="w-3.5 h-3.5 shrink-0" /> },
     { id: 'friends', label: 'Freunde', shortLabel: 'Freunde', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
     {
       id: 'invites',
       label: 'Einladungen',
-      shortLabel: 'Einladung',
+      shortLabel: 'Post',
       icon: <Bell className="w-3.5 h-3.5 shrink-0" />,
       badge: social.pendingNotificationCount || undefined,
     },
@@ -161,7 +175,7 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-4 sm:flex sm:items-center gap-0.5 sm:gap-1 px-1.5 sm:px-5 pt-2 bg-[#0c0814] border-b border-purple-500/20">
+        <div className="grid grid-cols-5 sm:flex sm:items-center gap-0.5 sm:gap-1 px-1.5 sm:px-5 pt-2 bg-[#0c0814] border-b border-purple-500/20">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
@@ -447,6 +461,125 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
                   Profil speichern & loslegen
                 </button>
               </form>
+            </div>
+          ) : tab === 'openworld' ? (
+            /* TAB 0: 3D ONLINE OPEN WORLD */
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-gradient-to-br from-[#160f28] to-[#0c0815] border border-purple-500/35 p-5 space-y-3.5">
+                  <div className="flex items-center gap-2">
+                    <Globe2 className="w-5 h-5 text-purple-400" />
+                    <h3 className="font-display text-base font-bold text-white">Eigene Open World</h3>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Fahre frei mit Freunden über die 360×360m-Stadt, trefft euch an der Plaza oder startet direkt am Ost-Portal ein 1v1 Drag Race. Jeder fährt mit seinem echten 3D-Setup!
+                  </p>
+                  <input
+                    type="text"
+                    value={worldNameInput}
+                    onChange={(e) => setWorldNameInput(e.target.value)}
+                    placeholder="Weltname (z. B. Abend-Meetup)"
+                    maxLength={48}
+                    className="w-full px-3 py-2 rounded-lg bg-black/50 border border-purple-500/30 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400"
+                  />
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={worldPrivate}
+                      onChange={(e) => setWorldPrivate(e.target.checked)}
+                      className="accent-purple-500"
+                    />
+                    <Lock className="w-3.5 h-3.5 text-purple-400" />
+                    Privat (nur mit Code / Einladung)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void social.createOpenWorldSession(worldNameInput, worldPrivate).then((code) => {
+                        if (code) {
+                          onEnterOpenWorld?.();
+                        }
+                      });
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-sm shadow-[0_0_18px_rgba(147,51,234,0.4)] transition-colors"
+                  >
+                    Welt starten & losfahren
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-[#100b1a] border border-white/12 p-5 space-y-3.5">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-5 h-5 text-cyan-400" />
+                    <h3 className="font-display text-base font-bold text-white">Welt per Code betreten</h3>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Gib den 6-stelligen Welt-Code eines Freundes ein – funktioniert übers Internet auch aus verschiedenen WLAN-Netzen.
+                  </p>
+                  <form
+                    className="space-y-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void social.joinOpenWorldSession(worldCodeInput).then((ok) => {
+                        if (ok) onEnterOpenWorld?.();
+                      });
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={worldCodeInput}
+                      onChange={(e) => setWorldCodeInput(e.target.value.toUpperCase().slice(0, 6))}
+                      placeholder="OWX9K2"
+                      className="w-full px-3 py-2.5 rounded-lg bg-black/50 border border-cyan-500/30 font-mono-num text-center text-lg tracking-widest text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={worldCodeInput.trim().length !== 6}
+                      className="w-full py-2.5 rounded-xl bg-cyan-600/80 hover:bg-cyan-500 text-white font-semibold text-sm disabled:opacity-45 transition-colors"
+                    >
+                      Open World beitreten
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              {/* Strictly REAL active public Open World sessions */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-purple-300">
+                  Öffentliche Welten ({social.publicOpenWorlds.length})
+                </h3>
+                {social.publicOpenWorlds.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-purple-500/25 p-5 text-center text-xs text-slate-400">
+                    Gerade keine öffentliche Open World aktiv. Starte oben deine eigene und lade Freunde ein!
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {social.publicOpenWorlds.map((w) => (
+                      <div
+                        key={w.worldCode}
+                        className="rounded-xl bg-[#100b1a] border border-purple-500/30 p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{w.name}</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            Host @{w.hostUsername} · Code <span className="font-mono text-purple-300">{w.worldCode}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void social.joinOpenWorldSession(w.worldCode).then((ok) => {
+                              if (ok) onEnterOpenWorld?.();
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shrink-0"
+                        >
+                          Beitreten
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           ) : tab === 'race' ? (
             /* TAB 1: DRAG RACE ONLINE */
@@ -895,6 +1028,28 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {onSuggestSongToFriend && (
+                            <button
+                              type="button"
+                              onClick={() => onSuggestSongToFriend(f)}
+                              title="Song vorschlagen"
+                              className="p-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-500/35 text-emerald-300"
+                            >
+                              <Music2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void social.sendOpenWorldInvite(f).then((code) => {
+                                if (code) onEnterOpenWorld?.();
+                              });
+                            }}
+                            title="In Open World einladen"
+                            className="p-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/45 border border-cyan-500/35 text-cyan-300"
+                          >
+                            <Globe2 className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -925,6 +1080,118 @@ export const MultiplayerHub: React.FC<MultiplayerHubProps> = ({
           ) : tab === 'invites' ? (
             /* TAB 3: EINLADUNGEN */
             <div className="space-y-5">
+              {/* Open World Invites */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                  Open-World-Einladungen ({social.incomingWorldInvites.length})
+                </h3>
+                {social.incomingWorldInvites.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-slate-400">
+                    Keine offenen Open-World-Einladungen.
+                  </div>
+                ) : (
+                  social.incomingWorldInvites.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="rounded-xl bg-[#0e1522] border border-cyan-500/40 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="text-xs font-bold text-white">
+                          @{inv.fromUsername} lädt dich in „{inv.worldName}“ ein
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {inv.fromVehicle} · Code <span className="font-mono text-cyan-300">{inv.worldCode}</span>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void social.acceptOpenWorldInvite(inv).then((ok) => {
+                              if (ok) onEnterOpenWorld?.();
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold"
+                        >
+                          Beitreten
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void social.declineOpenWorldInvite(inv)}
+                          className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-slate-300 text-xs font-semibold"
+                        >
+                          Ablehnen
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Song Suggestions */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  Songvorschläge ({social.incomingSongSuggestions.length})
+                </h3>
+                {social.incomingSongSuggestions.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-slate-400">
+                    Keine offenen Songvorschläge.
+                  </div>
+                ) : (
+                  social.incomingSongSuggestions.map((sug) => (
+                    <div
+                      key={sug.id}
+                      className="rounded-xl bg-[#101815] border border-emerald-500/35 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-white truncate">
+                          {sug.trackTitle} <span className="font-normal text-slate-400">· {sug.trackArtist}</span>
+                        </div>
+                        <div className="text-[11px] text-emerald-300">
+                          von @{sug.fromUsername} {sug.message ? `— „${sug.message}“` : ''}
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await musicPlayer.playSuggestedTrack(sug);
+                            if (res.ok) await social.acceptSongSuggestion(sug);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+                        >
+                          <Play className="w-3 h-3" />
+                          Spielen
+                        </button>
+                        {sug.source === 'spotify' && (
+                          <a
+                            href={
+                              sug.trackId
+                                ? `https://open.spotify.com/track/${encodeURIComponent(sug.trackId)}`
+                                : `https://open.spotify.com/search/${encodeURIComponent(`${sug.trackTitle} ${sug.trackArtist}`.trim())}`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => void social.acceptSongSuggestion(sug)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-emerald-200 text-xs font-semibold"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            Spotify
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void social.declineSongSuggestion(sug)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-xs"
+                        >
+                          Ablehnen
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
               {/* Race Invites */}
               <div className="space-y-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-purple-300">

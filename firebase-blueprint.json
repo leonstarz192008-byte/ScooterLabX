@@ -148,7 +148,7 @@
         "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
         "photoUrl": { "type": "string", "maxLength": 512 },
         "status": { "type": "string", "enum": ["online", "offline"] },
-        "activity": { "type": "string", "enum": ["garage", "tuning", "dyno", "drive", "drag"] },
+        "activity": { "type": "string", "enum": ["garage", "tuning", "dyno", "drive", "drag", "openworld"] },
         "vehicleName": { "type": "string", "minLength": 1, "maxLength": 64 },
         "peakPs": { "type": "number" },
         "topSpeedKmh": { "type": "number" },
@@ -384,6 +384,150 @@
         "verified",
         "createdAt"
       ]
+    },
+    "SongSuggestion": {
+      "title": "SongSuggestion",
+      "description": "Song recommendation (Spotify or local MP3 reference) sent between friends without interrupting playback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "fromUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "fromDisplayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "toUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "source": { "type": "string", "enum": ["spotify", "local"] },
+        "trackTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "trackArtist": { "type": "string", "maxLength": 120 },
+        "trackUri": { "type": "string", "maxLength": 200 },
+        "trackId": { "type": "string", "maxLength": 120 },
+        "coverUrl": { "type": "string", "maxLength": 512 },
+        "message": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "fromUsername",
+        "fromDisplayName",
+        "toUid",
+        "source",
+        "trackTitle",
+        "trackArtist",
+        "trackUri",
+        "trackId",
+        "coverUrl",
+        "message",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OpenWorldInvite": {
+      "title": "OpenWorldInvite",
+      "description": "Invitation to join a friend's public or private 3D Open World session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "worldCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "worldName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fromUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "fromName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "fromVehicle": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "isPrivate": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "worldCode",
+        "worldName",
+        "fromUid",
+        "fromUsername",
+        "fromName",
+        "fromVehicle",
+        "toUid",
+        "isPrivate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OpenWorldSession": {
+      "title": "OpenWorldSession",
+      "description": "Persistent online 3D Open World room supporting public or invite-only private cruising.",
+      "type": "object",
+      "properties": {
+        "worldCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hostUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "hostUsername": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "isPrivate": { "type": "boolean" },
+        "allowedUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "closed"] },
+        "maxPlayers": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "worldCode",
+        "name",
+        "hostUid",
+        "hostName",
+        "hostUsername",
+        "isPrivate",
+        "allowedUids",
+        "status",
+        "maxPlayers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OpenWorldPlayer": {
+      "title": "OpenWorldPlayer",
+      "description": "Real-time synced position, orientation, speed, and full saved vehicle setup of a player inside an Open World session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 18 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 28 },
+        "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "x": { "type": "number" },
+        "z": { "type": "number" },
+        "headingRad": { "type": "number" },
+        "speedMs": { "type": "number" },
+        "wheelieRad": { "type": "number" },
+        "leanRad": { "type": "number" },
+        "vehicleId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "vehicleName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "setup": { "type": "object" },
+        "peakPs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "avatarColor",
+        "x",
+        "z",
+        "headingRad",
+        "speedMs",
+        "wheelieRad",
+        "leanRad",
+        "vehicleId",
+        "vehicleName",
+        "setup",
+        "peakPs",
+        "updatedAtMs",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -438,6 +582,22 @@
     "/raceHistory/{raceId}": {
       "schema": { "$ref": "#/entities/RaceHistoryEntry" },
       "description": "Completed online drag race results readable only by participants."
+    },
+    "/songSuggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/SongSuggestion" },
+      "description": "Friend-to-friend song suggestions (Spotify & local MP3) readable only by sender and recipient."
+    },
+    "/openWorldInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/OpenWorldInvite" },
+      "description": "Invitations to join an online 3D Open World session."
+    },
+    "/openWorldSessions/{worldCode}": {
+      "schema": { "$ref": "#/entities/OpenWorldSession" },
+      "description": "Online 3D Open World session metadata (public or private)."
+    },
+    "/openWorldSessions/{worldCode}/players/{uid}": {
+      "schema": { "$ref": "#/entities/OpenWorldPlayer" },
+      "description": "Real-time player vehicle pose and full setup inside an Open World session."
     }
   }
 }

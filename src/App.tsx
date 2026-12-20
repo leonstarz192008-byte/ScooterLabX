@@ -8,12 +8,15 @@ import { DriveHud } from './components/DriveHud';
 import { ModMenuModal } from './components/ModMenuModal';
 import { MultiplayerHub, MultiplayerTab } from './components/MultiplayerHub';
 import { MusicMiniBar, MusicPanel } from './components/MusicPanel';
+import { OpenWorldHud } from './components/OpenWorldHud';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { SocialToasts } from './components/SocialToasts';
+import { SongSuggestModal } from './components/SongSuggestModal';
 import { SoundPopover } from './components/SoundPopover';
 import { formatEur } from './data/economy';
 import { useAccount } from './hooks/useAccount';
 import { usePlayerCount } from './hooks/usePlayerCount';
-import { useSocialMultiplayer } from './hooks/useSocialMultiplayer';
+import { FriendshipDoc, useSocialMultiplayer } from './hooks/useSocialMultiplayer';
 import { DEFAULT_MOD_SETTINGS, ModSettings } from './types/mods';
 import {
   createDefaultSetup,
@@ -30,6 +33,7 @@ import {
   stepSimulation,
 } from './physics/engine';
 import { resolveCityCollision } from './physics/chase';
+import { resolveOpenWorldCollision } from './physics/openWorld';
 import {
   CustomModelKind,
   CustomModelMeta,
@@ -45,7 +49,11 @@ import {
   saveBuildToStorage,
 } from './storage/savedBuilds';
 import { parseGlbFromBytes } from './three/customModelLoader';
-import { OnlineRaceVisualState, ScooterViewport } from './three/ScooterViewport';
+import {
+  OnlineRaceVisualState,
+  OpenWorldVisualState,
+  ScooterViewport,
+} from './three/ScooterViewport';
 import {
   AudioStatusInfo,
   CameraPreset,
@@ -108,7 +116,11 @@ export default function App() {
   const [communityOpen, setCommunityOpen] = useState(false);
   const [communityTab, setCommunityTab] = useState<'leaderboard' | 'friends' | 'account'>('leaderboard');
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
-  const [multiplayerTab, setMultiplayerTab] = useState<MultiplayerTab>('race');
+  const [multiplayerTab, setMultiplayerTab] = useState<MultiplayerTab>('openworld');
+  const [openWorldActive, setOpenWorldActive] = useState(false);
+  const [openWorldCruise, setOpenWorldCruise] = useState(false);
+  const [suggestModalOpen, setSuggestModalOpen] = useState(false);
+  const [suggestFriend, setSuggestFriend] = useState<FriendshipDoc | null>(null);
   const [modOpen, setModOpen] = useState(false);
   const [modUnlocked, setModUnlocked] = useState(false);
   const [modSettings, setModSettings] = useState<ModSettings>(DEFAULT_MOD_SETTINGS);
@@ -121,14 +133,103 @@ export default function App() {
   const params = useMemo(() => resolveSetupParams(setup), [setup]);
   const metrics = useMemo(() => computeSetupMetrics(setup), [setup]);
 
-  // Real Firebase Auth + Firestore Social, Friends & Online Drag Race Multiplayer
-  const socialActivity = multiplayerOpen ? 'drag' : viewMode;
+  // Real Firebase Auth + Firestore Social, Friends, Open World & Online Drag Race Multiplayer
+  const socialActivity = openWorldActive ? 'openworld' : multiplayerOpen ? 'drag' : viewMode;
   const social = useSocialMultiplayer({
     activity: socialActivity,
     vehicle,
     setup,
     metrics,
   });
+
+  const openWorldRef = useRef<OpenWorldVisualState | null>(null);
+  const openWorldActiveRef = useRef(openWorldActive);
+  openWorldActiveRef.current = openWorldActive;
+  const openWorldCruiseRef = useRef(openWorldCruise);
+  openWorldCruiseRef.current = openWorldCruise;
+  const openWorldControlsRef = useRef({
+    throttle: false,
+    brake: false,
+    wheelie: false,
+    steerLeft: false,
+    steerRight: false,
+    shiftUp: false,
+    shiftDown: false,
+    cruise: false,
+  });
+  const publishOpenWorldPoseRef = useRef(social.publishOpenWorldPose);
+  publishOpenWorldPoseRef.current = social.publishOpenWorldPose;
+
+  // Keep live remote players synced into ref for 60 FPS Three.js rendering (no React re-render per frame!)
+  useEffect(() => {
+    if (!openWorldActive || !social.activeWorldCode) {
+      openWorldRef.current = null;
+      return;
+    }
+    const myUid = social.profile?.uid || '';
+    openWorldRef.current = {
+      active: true,
+      players: social.activeWorldPlayers
+        .filter((p) => p.uid !== myUid)
+        .map((p) => ({
+          uid: p.uid,
+          username: p.username,
+          vehicleLabel: p.vehicleName,
+          powerHp: p.peakPs,
+          setup: p.setup,
+          x: p.x,
+          z: p.z,
+          headingRad: p.headingRad,
+          speedMs: p.speedMs,
+          wheelieRad: p.wheelieRad,
+          leanRad: p.leanRad,
+        })),
+    };
+  }, [openWorldActive, social.activeWorldCode, social.activeWorldPlayers, social.profile?.uid]);
+
+  // Keyboard driving controls for Open World
+  useEffect(() => {
+    if (!openWorldActive) return;
+    const onKey = (down: boolean) => (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const c = openWorldControlsRef.current;
+      switch (e.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          c.throttle = down;
+          break;
+        case 'KeyS':
+        case 'ArrowDown':
+          c.brake = down;
+          break;
+        case 'KeyA':
+        case 'ArrowLeft':
+          c.steerLeft = down;
+          break;
+        case 'KeyD':
+        case 'ArrowRight':
+          c.steerRight = down;
+          break;
+        case 'Space':
+          c.wheelie = down;
+          break;
+        case 'KeyE':
+          if (down) c.shiftUp = true;
+          break;
+        case 'KeyQ':
+          if (down) c.shiftDown = true;
+          break;
+      }
+    };
+    const kd = onKey(true);
+    const ku = onKey(false);
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    return () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+    };
+  }, [openWorldActive]);
 
   const onlineRaceRef = useRef<OnlineRaceVisualState | null>(null);
   const onlineRaceActive = Boolean(
@@ -283,6 +384,76 @@ export default function App() {
           exhaustResonance: p.exhaustResonance,
           soundTimbre: p.soundTimbre,
         });
+      } else if (openWorldActiveRef.current) {
+        const c = openWorldControlsRef.current;
+        if (c.shiftUp) {
+          c.shiftUp = false;
+          const shifted = requestManualShift(simStateRef.current, p, 1);
+          if (shifted.gear !== simStateRef.current.gear) {
+            engineSound.playShiftCut();
+            simStateRef.current = shifted;
+          }
+        }
+        if (c.shiftDown) {
+          c.shiftDown = false;
+          simStateRef.current = requestManualShift(simStateRef.current, p, -1);
+        }
+        const effectiveInputs: SimInputs = {
+          throttle: c.throttle || (openWorldCruiseRef.current && !c.brake) ? 1 : 0,
+          brake: c.brake ? 1 : 0,
+          rearBrake: 0,
+          clutch: 0,
+          leanBack: c.wheelie,
+          steer: (c.steerRight ? 1 : 0) - (c.steerLeft ? 1 : 0),
+        };
+        let next = stepSimulation(
+          simStateRef.current,
+          p,
+          effectiveInputs,
+          dt,
+          autoShiftRef.current,
+          modSettingsRef.current,
+          true
+        );
+        const col = resolveOpenWorldCollision(next.worldX, next.worldZ, 0.85);
+        if (col.hit) {
+          next = {
+            ...next,
+            worldX: col.x,
+            worldZ: col.z,
+            speedMs: next.speedMs * 0.45,
+          };
+        }
+        if (next.gear !== lastGear && next.gear > lastGear && p.vehicle.drivetrain === 'manual') {
+          engineSound.playShiftCut();
+        }
+        lastGear = next.gear;
+        simStateRef.current = next;
+
+        publishOpenWorldPoseRef.current({
+          x: next.worldX,
+          z: next.worldZ,
+          headingRad: next.worldHeadingRad,
+          speedMs: next.speedMs,
+          wheelieRad: next.wheelieAngleRad,
+          leanRad: next.leanAngleRad,
+        });
+
+        engineSound.update({
+          rpm: next.rpm,
+          idleRpm: p.idleRpm,
+          revLimitRpm: p.revLimitRpm,
+          throttle: next.throttleSmooth,
+          load: next.load,
+          displacementCc: p.displacementCc,
+          exhaustResonance: p.exhaustResonance,
+          soundTimbre: p.soundTimbre,
+        });
+
+        if (now - lastHudPush >= 75) {
+          lastHudPush = now;
+          setHudSim(next);
+        }
       } else if (mode === 'drive') {
         const isChase = driveModeRef.current === 'chase';
         const rawInputs = inputsRef.current;
@@ -699,10 +870,12 @@ export default function App() {
         dynoSpeedMsRef={dynoSpeedMsRef}
         onlineRaceActive={onlineRaceActive}
         onlineRaceRef={onlineRaceRef}
+        openWorldActive={openWorldActive}
+        openWorldRef={openWorldRef}
       />
 
       {/* Top 3-zone header bar (clean, single-line, zero subtitle clutter) */}
-      {!onlineRaceActive && (
+      {!onlineRaceActive && !openWorldActive && (
       <header className="safe-header fixed top-0 left-0 right-0 z-30 min-h-12 sm:h-13 px-3 sm:px-6 pb-1.5 sm:pb-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 sm:gap-8 bg-[#0c0e13]/88 border-b border-white/[0.06]">
         {/* Zone 1: Brand wordmark (5x tap opens Mod Menu key dialog) + compact live player count */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
@@ -893,16 +1066,20 @@ export default function App() {
         onOpen={() => setMusicOpen(true)}
         viewMode={viewMode}
         musicState={musicState}
+        onSuggestSong={() => {
+          setSuggestFriend(null);
+          setSuggestModalOpen(true);
+        }}
       />
       <MusicMiniBar
         viewMode={viewMode}
         musicState={musicState}
-        panelOpen={musicOpen || multiplayerOpen || onlineRaceActive}
+        panelOpen={musicOpen || multiplayerOpen || onlineRaceActive || openWorldActive}
         onOpenPanel={() => setMusicOpen(true)}
       />
 
       {/* Minimal 2-line showroom badge (Garage, Tuning, Dyno only) */}
-      {!onlineRaceActive && viewMode !== 'drive' && (
+      {!onlineRaceActive && !openWorldActive && viewMode !== 'drive' && (
         <div className="safe-top-overlay fixed left-4 sm:left-6 z-10 pointer-events-none max-w-[360px] drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
           <h1 className="font-display font-bold text-lg sm:text-xl text-white leading-tight">
             {vehicle.brand} {vehicle.model}
@@ -915,7 +1092,7 @@ export default function App() {
       )}
 
       {/* Collapsible bottom dock (Garage / Tuning / Prüfstand) */}
-      {!onlineRaceActive && (
+      {!onlineRaceActive && !openWorldActive && (
       <ControlDock
         viewMode={viewMode}
         vehicle={vehicle}
@@ -975,7 +1152,72 @@ export default function App() {
         social={social}
         onlineRaceRef={onlineRaceRef}
         simStateRef={simStateRef}
+        onEnterOpenWorld={() => {
+          resetDriveState();
+          setOpenWorldCruise(false);
+          setMultiplayerOpen(false);
+          setOpenWorldActive(true);
+        }}
+        onSuggestSongToFriend={(friend) => {
+          setSuggestFriend(friend);
+          setSuggestModalOpen(true);
+        }}
       />
+
+      <SongSuggestModal
+        open={suggestModalOpen}
+        onClose={() => setSuggestModalOpen(false)}
+        social={social}
+        initialFriend={suggestFriend}
+      />
+
+      <SocialToasts
+        social={social}
+        onEnterOpenWorld={() => {
+          resetDriveState();
+          setOpenWorldCruise(false);
+          setMultiplayerOpen(false);
+          setOpenWorldActive(true);
+        }}
+        onEnterDragRace={() => {
+          setOpenWorldActive(false);
+          setMultiplayerTab('race');
+          setMultiplayerOpen(true);
+        }}
+      />
+
+      {openWorldActive && social.activeWorldCode && (
+        <OpenWorldHud
+          social={social}
+          vehicle={vehicle}
+          sim={hudSim}
+          controlsRef={openWorldControlsRef}
+          cruiseEnabled={openWorldCruise}
+          onToggleCruise={() => setOpenWorldCruise((v) => !v)}
+          onLeave={() => {
+            setOpenWorldCruise(false);
+            setOpenWorldActive(false);
+            void social.leaveOpenWorldSession();
+          }}
+          onStartRaceWithPlayer={(target) => {
+            void social.startDragRaceFromOpenWorld(target, 200).then((code) => {
+              if (code) {
+                setOpenWorldActive(false);
+                setOpenWorldCruise(false);
+                setMultiplayerTab('race');
+                setMultiplayerOpen(true);
+              }
+            });
+          }}
+          onOpenInviteDragLobby={() => {
+            void social.leaveOpenWorldSession();
+            setOpenWorldActive(false);
+            setOpenWorldCruise(false);
+            setMultiplayerTab('race');
+            setMultiplayerOpen(true);
+          }}
+        />
+      )}
 
       <ModMenuModal
         open={modOpen}
@@ -992,7 +1234,7 @@ export default function App() {
       />
 
       {/* Live Driving Simulation HUD & Galaxy S22 Touch Controls */}
-      {!onlineRaceActive && viewMode === 'drive' && (
+      {!onlineRaceActive && !openWorldActive && viewMode === 'drive' && (
         <DriveHud
           vehicle={vehicle}
           metrics={metrics}

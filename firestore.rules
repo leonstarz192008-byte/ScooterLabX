@@ -261,7 +261,7 @@ service cloud.firestore {
         data.avatarColor is string && data.avatarColor.size() >= 4 && data.avatarColor.size() <= 16 &&
         data.photoUrl is string && data.photoUrl.size() <= 512 &&
         (data.status == 'online' || data.status == 'offline') &&
-        data.activity in ['garage', 'tuning', 'dyno', 'drive', 'drag'] &&
+        data.activity in ['garage', 'tuning', 'dyno', 'drive', 'drag', 'openworld'] &&
         data.vehicleName is string && data.vehicleName.size() >= 1 && data.vehicleName.size() <= 64 &&
         data.peakPs is number && data.peakPs >= 0 && data.peakPs <= 60 &&
         data.topSpeedKmh is number && data.topSpeedKmh >= 0 && data.topSpeedKmh <= 260 &&
@@ -570,6 +570,207 @@ service cloud.firestore {
         data.verified in ['none', 'physics', 'server'] &&
         data.createdAt is timestamp &&
         data.createdAt == request.time;
+    }
+
+    function isValidSongSuggestion(data, suggestionId) {
+      return data.keys().hasAll([
+          'id',
+          'fromUid',
+          'fromUsername',
+          'fromDisplayName',
+          'toUid',
+          'source',
+          'trackTitle',
+          'trackArtist',
+          'trackUri',
+          'trackId',
+          'coverUrl',
+          'message',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'fromUid',
+          'fromUsername',
+          'fromDisplayName',
+          'toUid',
+          'source',
+          'trackTitle',
+          'trackArtist',
+          'trackUri',
+          'trackId',
+          'coverUrl',
+          'message',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(suggestionId) &&
+        data.id == suggestionId &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        isValidUsername(data.fromUsername) &&
+        isValidSocialDisplayName(data.fromDisplayName) &&
+        data.source in ['spotify', 'local'] &&
+        data.trackTitle is string && data.trackTitle.size() >= 1 && data.trackTitle.size() <= 120 &&
+        data.trackArtist is string && data.trackArtist.size() <= 120 &&
+        data.trackUri is string && data.trackUri.size() <= 200 &&
+        data.trackId is string && data.trackId.size() <= 120 &&
+        data.coverUrl is string && data.coverUrl.size() <= 512 &&
+        data.message is string && data.message.size() <= 180 &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidOpenWorldInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id',
+          'worldCode',
+          'worldName',
+          'fromUid',
+          'fromUsername',
+          'fromName',
+          'fromVehicle',
+          'toUid',
+          'isPrivate',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'worldCode',
+          'worldName',
+          'fromUid',
+          'fromUsername',
+          'fromName',
+          'fromVehicle',
+          'toUid',
+          'isPrivate',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(inviteId) &&
+        data.id == inviteId &&
+        isValidRoomCode(data.worldCode) &&
+        data.worldName is string && data.worldName.size() >= 1 && data.worldName.size() <= 40 &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        isValidUsername(data.fromUsername) &&
+        isValidSocialDisplayName(data.fromName) &&
+        data.fromVehicle is string && data.fromVehicle.size() >= 1 && data.fromVehicle.size() <= 64 &&
+        data.isPrivate is bool &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidOpenWorldSession(data, worldCode) {
+      return data.keys().hasAll([
+          'worldCode',
+          'name',
+          'hostUid',
+          'hostName',
+          'hostUsername',
+          'isPrivate',
+          'allowedUids',
+          'status',
+          'maxPlayers',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'worldCode',
+          'name',
+          'hostUid',
+          'hostName',
+          'hostUsername',
+          'isPrivate',
+          'allowedUids',
+          'status',
+          'maxPlayers',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidRoomCode(worldCode) &&
+        data.worldCode == worldCode &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        isValidId(data.hostUid) &&
+        isValidSocialDisplayName(data.hostName) &&
+        isValidUsername(data.hostUsername) &&
+        data.isPrivate is bool &&
+        data.allowedUids is list && data.allowedUids.size() >= 1 && data.allowedUids.size() <= 32 &&
+        data.hostUid in data.allowedUids &&
+        data.status in ['active', 'closed'] &&
+        data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 16 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidOpenWorldPlayer(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'displayName',
+          'avatarColor',
+          'x',
+          'z',
+          'headingRad',
+          'speedMs',
+          'wheelieRad',
+          'leanRad',
+          'vehicleId',
+          'vehicleName',
+          'setup',
+          'peakPs',
+          'updatedAtMs',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'username',
+          'displayName',
+          'avatarColor',
+          'x',
+          'z',
+          'headingRad',
+          'speedMs',
+          'wheelieRad',
+          'leanRad',
+          'vehicleId',
+          'vehicleName',
+          'setup',
+          'peakPs',
+          'updatedAtMs',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidUsername(data.username) &&
+        isValidSocialDisplayName(data.displayName) &&
+        data.avatarColor is string && data.avatarColor.size() >= 4 && data.avatarColor.size() <= 16 &&
+        data.x is number && data.x >= -200 && data.x <= 200 &&
+        data.z is number && data.z >= -200 && data.z <= 200 &&
+        data.headingRad is number && data.headingRad >= -10 && data.headingRad <= 10 &&
+        data.speedMs is number && data.speedMs >= -15 && data.speedMs <= 85 &&
+        data.wheelieRad is number && data.wheelieRad >= -0.5 && data.wheelieRad <= 1.2 &&
+        data.leanRad is number && data.leanRad >= -1.2 && data.leanRad <= 1.2 &&
+        data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 64 &&
+        data.vehicleName is string && data.vehicleName.size() >= 1 && data.vehicleName.size() <= 64 &&
+        data.setup is map && data.setup.size() <= 12 &&
+        data.peakPs is number && data.peakPs >= 0 && data.peakPs <= 60 &&
+        data.updatedAtMs is number && data.updatedAtMs >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
     }
 
     function statsPath() {
@@ -962,6 +1163,126 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if false;
+    }
+
+    match /songSuggestions/{suggestionId} {
+      allow get: if isSignedIn() &&
+        isValidId(suggestionId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(suggestionId) &&
+        isValidSongSuggestion(incoming(), suggestionId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(suggestionId) &&
+        isValidSongSuggestion(incoming(), suggestionId) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().trackTitle == existing().trackTitle &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().toUid && incoming().status in ['accepted', 'declined']) ||
+          (request.auth.uid == existing().fromUid && incoming().status == 'declined')
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(suggestionId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /openWorldInvites/{inviteId} {
+      allow get: if isSignedIn() &&
+        isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(inviteId) &&
+        isValidOpenWorldInvite(incoming(), inviteId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(inviteId) &&
+        isValidOpenWorldInvite(incoming(), inviteId) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().worldCode == existing().worldCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().toUid && incoming().status in ['accepted', 'declined']) ||
+          (request.auth.uid == existing().fromUid && incoming().status == 'cancelled')
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /openWorldSessions/{worldCode} {
+      allow get: if isSignedIn() && isValidRoomCode(worldCode);
+      allow list: if isSignedIn() && (resource.data.isPrivate == false || request.auth.uid in resource.data.allowedUids);
+
+      allow create: if isSignedIn() &&
+        isValidRoomCode(worldCode) &&
+        isValidOpenWorldSession(incoming(), worldCode) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidRoomCode(worldCode) &&
+        isValidOpenWorldSession(incoming(), worldCode) &&
+        incoming().worldCode == existing().worldCode &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        request.auth.uid == existing().hostUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'isPrivate',
+          'allowedUids',
+          'status',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /players/{uid} {
+        allow get: if isSignedIn() && isValidRoomCode(worldCode) && isValidId(uid);
+        allow list: if isSignedIn() && isValidRoomCode(worldCode);
+
+        allow create: if isSignedIn() &&
+          isValidRoomCode(worldCode) &&
+          isValidId(uid) &&
+          isOwner(uid) &&
+          isValidOpenWorldPlayer(incoming(), uid);
+
+        allow update: if isSignedIn() &&
+          isValidRoomCode(worldCode) &&
+          isValidId(uid) &&
+          isOwner(uid) &&
+          isValidOpenWorldPlayer(incoming(), uid) &&
+          incoming().uid == existing().uid;
+
+        allow delete: if isSignedIn() &&
+          isValidRoomCode(worldCode) &&
+          isValidId(uid) &&
+          isOwner(uid);
+      }
     }
   }
 }

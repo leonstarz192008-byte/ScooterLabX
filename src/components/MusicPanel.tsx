@@ -34,6 +34,7 @@ interface MusicPanelProps {
   onOpen: () => void;
   viewMode: ViewMode;
   musicState: MusicPlayerState;
+  onSuggestSong?: () => void;
 }
 
 interface SeekScrubberProps {
@@ -266,6 +267,7 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({
   open,
   onClose,
   musicState,
+  onSuggestSong,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<Window | null>(null);
@@ -401,14 +403,29 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Musik-Panel schließen"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/8 transition-colors shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onSuggestSong && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onSuggestSong();
+              }}
+              className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/45 border border-purple-500/40 text-purple-200 text-[10px] font-bold whitespace-nowrap transition-colors"
+              title="Song an einen Freund vorschlagen"
+            >
+              Vorschlagen
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Musik-Panel schließen"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/8 transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Source Tabs: MP3 vs Spotify */}

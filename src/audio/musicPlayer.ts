@@ -1087,6 +1087,104 @@ class BackgroundMusicController {
     }
   }
 
+  /**
+   * Non-intrusive Spotify search for suggesting a song to a friend.
+   * Never mutates the active player's queue, track, or playback state.
+   */
+  async searchSpotifyForSuggestion(
+    query: string
+  ): Promise<{ tracks: SpotifyTrackItem[]; error?: string }> {
+    const trimmed = query.trim();
+    if (!trimmed) return { tracks: [] };
+    try {
+      const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(trimmed)}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const err = await readSpotifyError(res);
+        return { tracks: [], error: err.message };
+      }
+      const data = (await res.json()) as {
+        tracks?: {
+          items?: Array<{
+            id: string;
+            uri: string;
+            name: string;
+            duration_ms?: number;
+            artists?: Array<{ name: string }>;
+            album?: { images?: Array<{ url: string }> };
+          }>;
+        };
+      };
+      const tracks: SpotifyTrackItem[] = (data.tracks?.items || []).map((t) => ({
+        id: t.id,
+        uri: t.uri,
+        name: t.name,
+        artists: (t.artists || []).map((a) => a.name).join(', '),
+        albumArtUrl: t.album?.images?.[0]?.url || null,
+        durationSec: (t.duration_ms || 0) / 1000,
+      }));
+      return { tracks };
+    } catch {
+      return { tracks: [], error: 'Spotify-Suche fehlgeschlagen (Netzwerkfehler).' };
+    }
+  }
+
+  /**
+   * Only called when a user EXPLICITLY clicks "Abspielen" on a song suggestion.
+   * Supports connected Spotify playback (with openUrl fallback) and matching local MP3 files.
+   */
+  async playSuggestedTrack(suggestion: {
+    source: 'spotify' | 'local';
+    trackId: string;
+    trackUri: string;
+    trackTitle: string;
+    trackArtist: string;
+    coverUrl: string;
+  }): Promise<{ ok: boolean; error?: string; openUrl?: string }> {
+    if (suggestion.source === 'local') {
+      const needle = suggestion.trackTitle.trim().toLowerCase();
+      const match = this.state.localTracks.find(
+        (t) => t.id === suggestion.trackId || t.title.trim().toLowerCase() === needle
+      );
+      if (!match) {
+        return {
+          ok: false,
+          error: 'Diese MP3-Datei liegt lokal nicht auf deinem Gerät vor.',
+        };
+      }
+      await this.playLocalTrack(match.id);
+      return { ok: true };
+    }
+
+    const spotifyId =
+      suggestion.trackId ||
+      (suggestion.trackUri.startsWith('spotify:track:')
+        ? suggestion.trackUri.slice('spotify:track:'.length)
+        : '');
+    const openUrl = spotifyId
+      ? `https://open.spotify.com/track/${encodeURIComponent(spotifyId)}`
+      : `https://open.spotify.com/search/${encodeURIComponent(`${suggestion.trackTitle} ${suggestion.trackArtist}`.trim())}`;
+
+    if (!this.state.spotifyConnected || !suggestion.trackUri) {
+      return {
+        ok: false,
+        error: 'Spotify ist nicht verbunden – öffne den Song direkt in Spotify.',
+        openUrl,
+      };
+    }
+
+    await this.playSpotifyTrack({
+      id: spotifyId || suggestion.trackUri,
+      uri: suggestion.trackUri,
+      name: suggestion.trackTitle,
+      artists: suggestion.trackArtist,
+      albumArtUrl: suggestion.coverUrl || null,
+      durationSec: 0,
+    });
+    return { ok: !this.state.spotifyError, error: this.state.spotifyError || undefined, openUrl };
+  }
+
   async disconnectSpotify() {
     this.stopSpotifyPolling();
     if (this.spotifyPlayer) {

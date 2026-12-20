@@ -14,11 +14,31 @@ import {
 import { loadCustomModel, makeModelSlotKey } from '../storage/customModelStore';
 import { createCityChaseEnvironment } from './chaseWorld';
 import { parseGlbFromBytes } from './customModelLoader';
+import { createOpenWorldEnvironment } from './openWorldEnv';
 import { createProceduralTextures, ProceduralTextureSet } from './proceduralTextures';
 import { buildVehicleRig, BuiltVehicleRig } from './vehicleBuilder';
 import { createTuningWorkshopEnvironment } from './workshopEnv';
 
 export type OnlineRaceCameraMode = 'behind' | 'side';
+
+export interface OpenWorldPlayerSnapshot {
+  uid: string;
+  username: string;
+  vehicleLabel: string;
+  powerHp: number;
+  setup: TuningSetup;
+  x: number;
+  z: number;
+  headingRad: number;
+  speedMs: number;
+  wheelieRad: number;
+  leanRad: number;
+}
+
+export interface OpenWorldVisualState {
+  active: boolean;
+  players: OpenWorldPlayerSnapshot[];
+}
 
 export interface OnlineRaceVisualState {
   active: boolean;
@@ -50,6 +70,40 @@ interface ScooterViewportProps {
   dynoSpeedMsRef: React.MutableRefObject<number>;
   onlineRaceActive?: boolean;
   onlineRaceRef?: React.MutableRefObject<OnlineRaceVisualState | null>;
+  openWorldActive?: boolean;
+  openWorldRef?: React.MutableRefObject<OpenWorldVisualState | null>;
+}
+
+function makePlayerLabelTexture(username: string, powerHp: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 88;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 320, 88);
+    ctx.fillStyle = 'rgba(9, 7, 15, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(10, 10, 300, 68, 18);
+    ctx.fill();
+    ctx.strokeStyle = '#a855f7';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = username.length > 14 ? `${username.slice(0, 13)}…` : username;
+    ctx.fillText(`@${label}`, 160, 34);
+
+    ctx.fillStyle = '#c084fc';
+    ctx.font = '700 18px sans-serif';
+    ctx.fillText(`${powerHp.toFixed(1)} PS`, 160, 60);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -81,6 +135,8 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
   dynoSpeedMsRef,
   onlineRaceActive = false,
   onlineRaceRef,
+  openWorldActive = false,
+  openWorldRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -143,7 +199,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       40,
       (container.clientWidth || 1280) / (container.clientHeight || 720),
       0.08,
-      200
+      280
     );
     camera.position.set(2.55, 1.32, 3.25);
 
@@ -579,6 +635,46 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
     cityEnv.group.visible = false;
     scene.add(cityEnv.group);
 
+    // ================= ENVIRONMENT 5: 3D ONLINE OPEN WORLD =================
+    const openWorldEnv = createOpenWorldEnvironment(textures);
+    openWorldEnv.group.visible = false;
+    scene.add(openWorldEnv.group);
+
+    interface RemoteRigEntry {
+      rig: BuiltVehicleRig;
+      shadow: THREE.Mesh;
+      label: THREE.Sprite;
+      labelTex: THREE.CanvasTexture;
+      setupKey: string;
+      labelKey: string;
+      x: number;
+      z: number;
+      headingRad: number;
+      wheelieRad: number;
+      leanRad: number;
+      wheelRad: number;
+    }
+    const remoteRigsMap = new Map<string, RemoteRigEntry>();
+    const remoteShadowGeo = new THREE.PlaneGeometry(2.3, 1.05);
+    const remoteShadowMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadow,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.68,
+    });
+    const disposeRemoteEntry = (entry: RemoteRigEntry) => {
+      scene.remove(entry.rig.root);
+      scene.remove(entry.shadow);
+      scene.remove(entry.label);
+      entry.rig.dispose();
+      entry.labelTex.dispose();
+      (entry.label.material as THREE.SpriteMaterial).dispose();
+    };
+    const clearAllRemoteRigs = () => {
+      remoteRigsMap.forEach((entry) => disposeRemoteEntry(entry));
+      remoteRigsMap.clear();
+    };
+
     // Contact shadow plane directly under hero vehicle
     const shadowDisc = new THREE.Mesh(
       new THREE.PlaneGeometry(2.3, 1.05),
@@ -731,7 +827,13 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       camTransitionActive = false;
     });
     controls.addEventListener('change', () => {
-      if (viewModeRef.current !== 'drive' && !onlineRaceRef?.current?.active) requestRender();
+      if (
+        viewModeRef.current !== 'drive' &&
+        !onlineRaceRef?.current?.active &&
+        !openWorldRef?.current?.active
+      ) {
+        requestRender();
+      }
     });
 
     // Resize observer
@@ -777,13 +879,14 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
 
     let wasDrive = false;
     let wasOnlineRace = false;
+    let wasOpenWorld = false;
     let prevOnlineCamMode: OnlineRaceCameraMode = 'behind';
     let prevDriveMode: DriveMode = driveModeRef.current;
     let prevDriveLateralM = 0;
     let userOrbitingChaseUntil = 0;
 
     controls.addEventListener('start', () => {
-      if (viewModeRef.current === 'drive' && driveModeRef.current === 'chase') {
+      if ((viewModeRef.current === 'drive' && driveModeRef.current === 'chase') || openWorldRef?.current?.active) {
         userOrbitingChaseUntil = performance.now() + 2600;
       }
     });
@@ -797,17 +900,188 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       const sim = simStateRef.current;
       const online = onlineRaceRef?.current ?? null;
       const isOnlineRace = Boolean(online?.active);
-      const isDrive = !isOnlineRace && mode === 'drive';
+      const openWorld = openWorldRef?.current ?? null;
+      const isOpenWorld = !isOnlineRace && Boolean(openWorld?.active);
+      const isDrive = !isOnlineRace && !isOpenWorld && mode === 'drive';
       const isChaseDrive = isDrive && dMode === 'chase';
-      const isDyno = !isOnlineRace && mode === 'dyno';
+      const isDyno = !isOnlineRace && !isOpenWorld && mode === 'dyno';
 
-      workshopEnv.group.visible = !isOnlineRace && (mode === 'garage' || mode === 'tuning' || isDyno);
-      workshopEnv.turntableGroup.visible = !isOnlineRace && (mode === 'garage' || mode === 'tuning');
+      workshopEnv.group.visible = !isOnlineRace && !isOpenWorld && (mode === 'garage' || mode === 'tuning' || isDyno);
+      workshopEnv.turntableGroup.visible = !isOnlineRace && !isOpenWorld && (mode === 'garage' || mode === 'tuning');
       dynoGroup.visible = isDyno;
       trackGroup.visible = isOnlineRace || (isDrive && !isChaseDrive);
       dragRacePropsGroup.visible = isOnlineRace;
       cityEnv.group.visible = isChaseDrive;
+      openWorldEnv.group.visible = isOpenWorld;
       controls.enabled = true;
+
+      if (isOpenWorld && openWorld) {
+        if (wasOnlineRace) {
+          wasOnlineRace = false;
+          clearOpponentRig();
+        }
+        scene.background = new THREE.Color('#0c0a14');
+        scene.fog = new THREE.Fog('#0c0a14', 42, 225);
+        controls.maxDistance = 14;
+        controls.minDistance = 1.6;
+        openWorldEnv.update(performance.now() * 0.001);
+
+        const isPortrait = camera.aspect < 0.85;
+        if (!wasOpenWorld) {
+          wasOpenWorld = true;
+          wasDrive = false;
+          const back = isPortrait ? 5.6 : 4.55;
+          const fwdX = Math.cos(sim.worldHeadingRad);
+          const fwdZ = -Math.sin(sim.worldHeadingRad);
+          controls.target.set(sim.worldX + fwdX * 1.4, 0.72, sim.worldZ + fwdZ * 1.4);
+          camera.position.set(sim.worldX - fwdX * back, isPortrait ? 2.3 : 1.9, sim.worldZ - fwdZ * back);
+          camera.fov = isPortrait ? 52 : 48;
+          camera.updateProjectionMatrix();
+          controls.update();
+          camTransitionActive = false;
+        }
+
+        // Player scooter in Open World
+        vehicleRig.root.position.set(sim.worldX, 0, sim.worldZ);
+        vehicleRig.root.rotation.y = sim.worldHeadingRad;
+        vehicleRig.root.rotation.x = sim.leanAngleRad;
+        vehicleRig.pitchPivot.rotation.z = sim.wheelieAngleRad;
+        vehicleRig.steeringPivot.rotation.y = THREE.MathUtils.clamp(-sim.leanAngleRad * 0.65, -0.35, 0.35);
+        vehicleRig.frontWheelSpin.rotation.z = -sim.wheelRotationRad;
+        vehicleRig.rearWheelSpin.rotation.z = -sim.wheelRotationRad;
+
+        const crankSpinStep = (sim.rpm / 60) * dt * 0.45;
+        if (vehicleRig.crankSpin) vehicleRig.crankSpin.rotation.z -= crankSpinStep;
+        if (vehicleRig.variatorSpin) vehicleRig.variatorSpin.rotation.z -= crankSpinStep;
+        if (vehicleRig.clutchSpin) vehicleRig.clutchSpin.rotation.z -= sim.wheelRotationRad * 0.4;
+
+        shadowDisc.position.set(
+          sim.worldX + Math.cos(sim.worldHeadingRad) * 0.62,
+          0.008,
+          sim.worldZ - Math.sin(sim.worldHeadingRad) * 0.62
+        );
+        shadowDisc.rotation.z = sim.worldHeadingRad;
+        shadowDisc.scale.set(1 - sim.wheelieAngleRad * 0.22, 1, 1);
+
+        // Reconcile & smoothly interpolate real remote players with their ACTUAL saved TuningSetups
+        const seenUids = new Set<string>();
+        const lerpK = 1 - Math.exp(-10 * dt);
+        for (const p of openWorld.players) {
+          seenUids.add(p.uid);
+          const setupKey = JSON.stringify(p.setup);
+          const labelKey = `${p.username}|${p.powerHp.toFixed(1)}`;
+          let entry = remoteRigsMap.get(p.uid);
+          if (!entry || entry.setupKey !== setupKey) {
+            if (entry) {
+              disposeRemoteEntry(entry);
+              remoteRigsMap.delete(p.uid);
+            }
+            const rig = buildVehicleRig(p.setup, textures, 'solid');
+            const shadow = new THREE.Mesh(remoteShadowGeo, remoteShadowMat);
+            shadow.rotation.x = -Math.PI / 2;
+            const labelTex = makePlayerLabelTexture(p.username, p.powerHp);
+            const labelMat = new THREE.SpriteMaterial({
+              map: labelTex,
+              transparent: true,
+              depthTest: false,
+            });
+            const label = new THREE.Sprite(labelMat);
+            label.scale.set(1.65, 0.46, 1);
+            scene.add(rig.root, shadow, label);
+            entry = {
+              rig,
+              shadow,
+              label,
+              labelTex,
+              setupKey,
+              labelKey,
+              x: p.x,
+              z: p.z,
+              headingRad: p.headingRad,
+              wheelieRad: p.wheelieRad,
+              leanRad: p.leanRad,
+              wheelRad: 0,
+            };
+            remoteRigsMap.set(p.uid, entry);
+          } else if (entry.labelKey !== labelKey) {
+            entry.labelTex.dispose();
+            const nextTex = makePlayerLabelTexture(p.username, p.powerHp);
+            (entry.label.material as THREE.SpriteMaterial).map = nextTex;
+            entry.labelTex = nextTex;
+            entry.labelKey = labelKey;
+          }
+
+          // Smooth shortest-angle heading interpolation
+          entry.x += (p.x - entry.x) * lerpK;
+          entry.z += (p.z - entry.z) * lerpK;
+          let dAngle = p.headingRad - entry.headingRad;
+          while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+          while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+          entry.headingRad += dAngle * lerpK;
+          entry.wheelieRad += (p.wheelieRad - entry.wheelieRad) * lerpK;
+          entry.leanRad += (p.leanRad - entry.leanRad) * lerpK;
+          entry.wheelRad += (p.speedMs / 0.255) * dt;
+
+          entry.rig.root.position.set(entry.x, 0, entry.z);
+          entry.rig.root.rotation.y = entry.headingRad;
+          entry.rig.root.rotation.x = entry.leanRad;
+          entry.rig.pitchPivot.rotation.z = entry.wheelieRad;
+          entry.rig.frontWheelSpin.rotation.z = -entry.wheelRad;
+          entry.rig.rearWheelSpin.rotation.z = -entry.wheelRad;
+          if (entry.rig.crankSpin && Math.abs(p.speedMs) > 0.2) {
+            entry.rig.crankSpin.rotation.z -= Math.abs(p.speedMs) * 1.3 * dt;
+          }
+          entry.shadow.position.set(
+            entry.x + Math.cos(entry.headingRad) * 0.62,
+            0.009,
+            entry.z - Math.sin(entry.headingRad) * 0.62
+          );
+          entry.shadow.rotation.z = entry.headingRad;
+          entry.label.position.set(entry.x, 1.95 + entry.wheelieRad * 0.25, entry.z);
+        }
+
+        // Remove players who left the world
+        remoteRigsMap.forEach((entry, uid) => {
+          if (!seenUids.has(uid)) {
+            disposeRemoteEntry(entry);
+            remoteRigsMap.delete(uid);
+          }
+        });
+
+        const speedKmh = sim.speedMs * 3.6;
+        const baseFov = isPortrait ? 52 : 48;
+        const targetFov = baseFov + Math.min(18, speedKmh * 0.11);
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
+        camera.updateProjectionMatrix();
+
+        if (performance.now() > userOrbitingChaseUntil) {
+          const followDist = isPortrait ? 5.6 : 4.55;
+          const followH = isPortrait ? 2.3 : 1.9;
+          const fwdX = Math.cos(sim.worldHeadingRad);
+          const fwdZ = -Math.sin(sim.worldHeadingRad);
+          const camFollowK = 1 - Math.exp(-6.5 * dt);
+          camera.position.x += (sim.worldX - fwdX * followDist - camera.position.x) * camFollowK;
+          camera.position.y += (followH - camera.position.y) * camFollowK;
+          camera.position.z += (sim.worldZ - fwdZ * followDist - camera.position.z) * camFollowK;
+          controls.target.set(
+            sim.worldX + fwdX * 1.4,
+            0.72 + sim.wheelieAngleRad * 0.22,
+            sim.worldZ + fwdZ * 1.4
+          );
+        }
+        controls.update();
+      } else {
+        if (wasOpenWorld) {
+          wasOpenWorld = false;
+          clearAllRemoteRigs();
+          if (!isDrive && !isOnlineRace) {
+            const pose = getPresetPose(cameraPresetRef.current);
+            desiredCamPos.copy(pose.pos);
+            desiredTarget.copy(pose.target);
+            camTransitionActive = true;
+          }
+        }
+      }
 
       if (isOnlineRace && online) {
         scene.background = new THREE.Color('#131b26');
@@ -926,7 +1200,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
         camera.updateProjectionMatrix();
         controls.update();
-      } else {
+      } else if (!isOpenWorld) {
         if (wasOnlineRace) {
           wasOnlineRace = false;
           clearOpponentRig();
@@ -1132,11 +1406,11 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
         }
       }
 
-      // 2-stroke exhaust smoke puffs during driving, online drag race, or dyno run
-      const activeThrottle = isDrive || isOnlineRace ? sim.throttleSmooth : dynoActiveRef.current ? 1.0 : 0.0;
+      // 2-stroke exhaust smoke puffs during driving, open world, online drag race, or dyno run
+      const activeThrottle = isDrive || isOpenWorld || isOnlineRace ? sim.throttleSmooth : dynoActiveRef.current ? 1.0 : 0.0;
       const emitRate = activeThrottle > 0.15 ? 0.055 : 0.35;
       smokeSpawnTimer += dt;
-      if ((isDrive || isDyno || isOnlineRace) && smokeSpawnTimer >= emitRate) {
+      if ((isDrive || isOpenWorld || isDyno || isOnlineRace) && smokeSpawnTimer >= emitRate) {
         smokeSpawnTimer = 0;
         const slot = smokePool.find((p) => p.life <= 0);
         if (slot) {
@@ -1145,10 +1419,10 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           slot.mesh.position.copy(_tipWorld);
           slot.mesh.scale.setScalar(0.55 + activeThrottle * 0.45);
           slot.life = 0.75;
-          const h = isChaseDrive ? sim.worldHeadingRad : 0;
-          slot.vx = -Math.cos(h) * (isDrive || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 1.2);
+          const h = isChaseDrive || isOpenWorld ? sim.worldHeadingRad : 0;
+          slot.vx = -Math.cos(h) * (isDrive || isOpenWorld || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 1.2);
           slot.vy = 0.4 + activeThrottle * 0.3;
-          slot.vz = Math.sin(h) * (isDrive || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 0) + (Math.random() - 0.5) * 0.25;
+          slot.vz = Math.sin(h) * (isDrive || isOpenWorld || isOnlineRace ? 2.2 + sim.speedMs * 0.14 : 0) + (Math.random() - 0.5) * 0.25;
           slot.mesh.visible = true;
         }
       }
@@ -1169,7 +1443,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       // Kennzeichen-Schleifer wheelie grind sparks when rear plate grazes road
       sparkSpawnTimer += dt;
       const scraping =
-        isDrive &&
+        (isDrive || isOpenWorld) &&
         !sim.crashed &&
         vehicleRig.plateTipLocal !== null &&
         sim.wheelieAngleRad >= 0.42 &&
@@ -1182,7 +1456,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
           vehicleRig.pitchPivot.localToWorld(_scrapeWorld);
           slot.mesh.position.set(_scrapeWorld.x, Math.max(0.03, _scrapeWorld.y), _scrapeWorld.z);
           slot.life = 0.36;
-          const h = isChaseDrive ? sim.worldHeadingRad : 0;
+          const h = isChaseDrive || isOpenWorld ? sim.worldHeadingRad : 0;
           const backSpeed = 3.5 + sim.speedMs * 0.35;
           slot.vx = -Math.cos(h) * backSpeed + (Math.random() - 0.5) * 1.5;
           slot.vy = 1.4 + Math.random() * 1.6;
@@ -1223,6 +1497,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
 
         const continuous =
           Boolean(onlineRaceRef?.current?.active) ||
+          Boolean(openWorldRef?.current?.active) ||
           viewModeRef.current === 'drive' ||
           (viewModeRef.current === 'dyno' && dynoActiveRef.current) ||
           camTransitionActive;
@@ -1250,6 +1525,9 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       controls.dispose();
       clearOpponentRig();
+      clearAllRemoteRigs();
+      remoteShadowGeo.dispose();
+      remoteShadowMat.dispose();
       startBannerTex.dispose();
       finishBannerTex.dispose();
       checkerStripTex.dispose();
@@ -1265,6 +1543,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       vehicleRig.dispose();
       workshopEnv.dispose();
       cityEnv.dispose();
+      openWorldEnv.dispose();
       textures.dispose();
       envTex.dispose();
       renderer.dispose();
@@ -1309,7 +1588,7 @@ export const ScooterViewport: React.FC<ScooterViewportProps> = ({
       triggerCameraPresetRef.current?.(cameraPreset);
     }
     requestRenderRef.current?.();
-  }, [viewMode, driveMode, cameraPreset, dynoActive, onlineRaceActive]);
+  }, [viewMode, driveMode, cameraPreset, dynoActive, onlineRaceActive, openWorldActive]);
 
   return (
     <div
